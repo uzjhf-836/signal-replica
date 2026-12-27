@@ -50,6 +50,7 @@ function settings(owner,option) {
     finalColumns:clamp(Math.round(d.finalColumns),1,10),
     finalGap:clamp(d.finalColumnGap*229/170,1,960),
     rollSpeed:clamp(d.rollSpeed,0,10),trail:clamp(70*d.motionBlur/1.75,0,200),
+    effectsEnabled:d.glitchStrength>0,
     glitch:clamp(75*d.glitchStrength/1.5,0,100),
     tear:clamp(100*d.glitchStrength/1.5,0,100),
     flashBrightness:clamp(d.flashBrightness,0,255),washBrightness:clamp(d.washBrightness,0,255),
@@ -160,7 +161,7 @@ export function rollGrid(owner,panels,time){
   // Entry cuts alternate F77/F78, exit cuts hold F421. Keep only the
   // unprocessed sheets for the current burst, including on random seeks.
   const frame=Math.floor(f+1e-6);
-  const hold=first.glitch>0 ? effects.heldExposure(frame) : null;
+  const hold=first.effectsEnabled ? effects.heldExposure(frame) : null;
   let held;
   if(hold!==null){
     const key=JSON.stringify([hold===421,p.ratio,first,titles]);
@@ -174,7 +175,7 @@ export function rollGrid(owner,panels,time){
   }else if((frame<78 || frame>90) && (frame<421 || frame>433))p.held=null;
   const draw=f===hold ? held : p.renderer.rollGrid(f,items);
   if(!draw)return null;
-  if(!first.glitch || !effects.hasEffects(frame)){
+  if(!first.effectsEnabled || !effects.hasEffects(frame)){
     return (ctx,i)=>draw(ctx,i,720,540);
   }
   if(effects.canBatchEffects(frame,first)){

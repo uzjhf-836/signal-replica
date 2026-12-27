@@ -250,6 +250,7 @@ function setOptionSource(source){
 }
 function setOptions(options){if(state.source.mode!=='custom')throw new Error('预设模式下不能修改选项，请更换预设。');replaceOptions(options);return snapshot();}
 function setView(view,selectedId=state.selectedId){
+  if(view==='focus')view='single';
   if(!['grid','single','focus','carousel','paged'].includes(view))throw new Error('画面布局无效。');
   if(!state.options.some(o=>o.id===selectedId))throw new Error('显示选项不存在。');
   state.view=view;state.selectedId=selectedId;const mode=view==='single'?'focus':view;
@@ -265,12 +266,6 @@ function setAspect(aspect,framing=state.framing){
 }
 function applyProject(input,message='项目已更新。'){
   const next=normalizeProject(input,{fallback:state.project});cancelScrub();pause(false);
-  // A focused panel is rendered from layout.selectedId. Reflect that
-  // same selection in both editors, even for an older inconsistent save.
-  if(next.layout.mode==='focus'||next.layout.mode==='single'){
-    if(input.layout?.selectedId==null && input.preview?.selectedId!=null)next.layout.selectedId=next.preview.selectedId;
-    next.preview.selectedId=next.layout.selectedId;
-  }
   if(next.audio.source==='custom'&&customAudioAsset&&next.audio.name&&next.audio.name!==customAudioAsset.metadata.name){releaseCurrentAudio();}
   state.project=next;state.options=next.options;state.design=next.design;state.view=next.preview.view;state.aspect=next.preview.aspect;state.framing=next.preview.framing;state.selectedId=next.preview.selectedId;state.time=Math.min(state.time,next.timeline.duration);
   if(state.source.mode==='custom'){customDraft=structuredClone(next.options);saveCustomOptions(customDraft);}
@@ -520,11 +515,9 @@ audio.addEventListener('ended',()=>{if(state.playing&&state.sound)syncAudioToPro
 audio.addEventListener('error',()=>{if(state.sound){state.sound=false;timeStart=state.time;clockStart=performance.now();updateSoundButton();announce('音频加载失败，画面仍可预览。');}});
 function updateProject(patch,message='项目设置已更新。'){
   if(!patch||typeof patch!=='object'||Array.isArray(patch))throw new Error('项目更新格式无效。');
-  const merged={...state.project,...patch};
-  for(const key of ['meta','preview','layout','timeline','audio','beat','theme','typography','export','batch'])if(patch[key])merged[key]={...state.project[key],...patch[key]};
-  if(patch.preview?.selectedId!=null && patch.layout?.selectedId==null){
-    merged.layout={...merged.layout,selectedId:patch.preview.selectedId};
-  }
+  // Let normalizeProject resolve partial layout/preview fields against state.project.
+  const merged={...state.project,...patch,preview:patch.preview,layout:patch.layout};
+  for(const key of ['meta','timeline','audio','beat','theme','typography','export','batch'])if(patch[key])merged[key]={...state.project[key],...patch[key]};
   if(patch.timeline?.stages)merged.timeline.stages={...state.project.timeline.stages,...patch.timeline.stages};
   if(patch.theme?.colors)merged.theme.colors={...state.project.theme.colors,...patch.theme.colors};
   if(patch.typography?.number)merged.typography.number={...state.project.typography.number,...patch.typography.number};

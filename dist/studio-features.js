@@ -74,10 +74,11 @@ export async function initStudioFeatures(app=window.ReplicaApp){
   }
 
   function targetOption(){
-    if(project.layout.mode==='focus'||project.layout.mode==='single')return project.layout.selectedId;
+    // The side editor owns both the suggested value and the write target.
     const target=$('side-option').value;
     return project.options.some(o=>o.id===target)?target:project.preview.selectedId;
   }
+  let suggestedOptionId;
   function syncKeyframeInput(){
     const property=value('keyframe-property').split('.').at(-1);
     const field=$('keyframe-value');
@@ -86,7 +87,8 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     if(!side && !['value','label'].includes(property))return;
     refreshProject();
     const frame=createProjectRenderState(project,app.previewTime());
-    const option=frame.options.find(item=>item.id===targetOption());
+    suggestedOptionId=targetOption();
+    const option=frame.options.find(item=>item.id===suggestedOptionId);
     if(option)field.value=option[property]??(property==='leftText'?'<'+option.label:'>');
   }
   $('keyframe-property').addEventListener('change',syncKeyframeInput);
@@ -232,7 +234,9 @@ export async function initStudioFeatures(app=window.ReplicaApp){
   window.addEventListener('signal-project-change',event=>{
     const previousMode=project.layout.mode,previousId=project.layout.selectedId;
     project=event.detail.project;reflect();
-    if(previousMode!==project.layout.mode || previousId!==project.layout.selectedId)syncKeyframeInput();
+    // Removing a grid option can retarget the picker without changing focus.
+    if(previousMode!==project.layout.mode || previousId!==project.layout.selectedId ||
+       (suggestedOptionId!=null && suggestedOptionId!==targetOption()))syncKeyframeInput();
   });
   window.addEventListener('pagehide',()=>queue.dispose(),{once:true});
   if(location.hash.startsWith(SHARE_FRAGMENT_PREFIX))safe(()=>{app.setProject(decodeShareFragment(location.hash));refreshProject();report('分享预览不会覆盖本地草稿。要保留修改请导出配置，本地资源需重新选择。');});

@@ -81,7 +81,10 @@ function sanitize(value, key) {
   if (!Number.isFinite(value.scan)) result.scan = result.grain;
   if (!Number.isFinite(value.tear)) result.tear = Math.min(100,Math.round(result.flash*100/65));
   for (const [field,options] of Object.entries(enums)) if (options.includes(value[field])) result[field] = value[field];
-  for (const field of ['textColor','bgColor']) if (/^#[\da-f]{6}$/i.test(value[field])) result[field] = value[field];
+  for (const field of ['textColor','bgColor']) {
+    const color=value[field];
+    if(typeof color==='string' && /^#[\da-f]{6}$/i.test(color))result[field]=color.toLowerCase();
+  }
   return result;
 }
 

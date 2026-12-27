@@ -819,7 +819,7 @@ class SignalRenderer {
     // Fade the menu's black level into the long-exposure pass.
     if(f<350)drawBlackLevel(out,c,1-smooth((f-310)/40));
     if(f>=455) {
-      if(f<457 && c.glitch!==0 && c.flash>0) {
+      if(f<457 && c.effectsEnabled!==false && c.flash>0) {
         const rim=out.createRadialGradient(480,360,504,480,360,604);
         // Both frames keep the very corners lit as the centre blacks out.
         const intensity=lerp(.57,.55,clamp(f-455))*c.flash/65;

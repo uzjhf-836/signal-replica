@@ -429,7 +429,7 @@ function soften(ctx, radius) {
 // Negative passes lose the fine scan texture. The cuts retain part of
 // it as the live and held reels are mixed before channel separation.
 function tailTexture(frame,c) {
-  if(c.glitch===0)return 1;
+  if(c.effectsEnabled===false)return 1;
   if (inversions.has(frame)) return 1-clamp((c.inversion??100)/100);
   const key=cutKey(frame);
   if (!cuts[key]) return 1;
@@ -452,7 +452,7 @@ function apply(ctx, time, c, renderer, drawHeld, columns=1) {
     W=PANEL*columns;
     work=tint=null;
   }
-  if (!hasEffects(frame) || c.glitch===0) return;
+  if (!hasEffects(frame) || c.effectsEnabled===false) return;
   const flash = clamp((c.flash??65)/65);
   const glitch = Math.max(0,(c.glitch??75)/75);
   const grain = Math.max(0,(c.grain??25)/25);
@@ -478,7 +478,7 @@ function apply(ctx, time, c, renderer, drawHeld, columns=1) {
   if (frame>=86 && frame<=93) {
     const amount=frame>90 ? clamp((c.inversion??100)/100) : tear;
     scanField(ctx,renderer,frame,c,amount,negativeScan[frame-86]);
-  } else if (frame>=162 && frame<=165) {
+  } else if (glitch>0 && frame>=162 && frame<=165) {
     soften(ctx,[1.6,3,1.25,3][frame-162]*glitch);
     if(frame===164)peakImpulse(ctx,c,glitch);
     scanField(ctx,renderer,frame,c,clamp(glitch),[.009,-2.53]);

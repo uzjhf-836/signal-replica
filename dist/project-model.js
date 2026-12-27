@@ -213,6 +213,20 @@ export function normalizeProject(input={}, {fallback=DEFAULT_SETTINGS}={}){
   const mergeField=(rawValue,baseValue)=>rawValue===undefined?(plain(baseValue)?{...baseValue}:baseValue??{}):plain(rawValue)?{...(plain(baseValue)?baseValue:{}),...rawValue}:rawValue;
   const design=validateDesign(mergeField(raw.design,base.design),DEFAULT_DESIGN);
   const preview=normalizePreview({...DEFAULT_PROJECT_EXTENSIONS.preview,...(base.preview??{}),...(raw.preview??{}),view:raw.view??raw.preview?.view??base.view??base.preview?.view,aspect:raw.aspect??raw.preview?.aspect??base.aspect??base.preview?.aspect,selectedId:raw.selectedId??raw.preview?.selectedId??base.selectedId??base.preview?.selectedId},options);
+  // Resolve explicit fields before inherited layout values can hide their
+  // origin. The renderer reads layout, while the controls read preview.
+  const layoutInput=mergeField(raw.layout,base.layout);
+  if(plain(layoutInput)){
+    if(raw.layout?.mode==null && (raw.view??raw.preview?.view)!=null)layoutInput.mode=preview.view;
+    if(raw.layout?.selectedId==null){
+      if(raw.layout?.focusId!=null)layoutInput.selectedId=raw.layout.focusId;
+      else if((raw.selectedId??raw.preview?.selectedId)!=null)layoutInput.selectedId=preview.selectedId;
+    }
+    if(layoutInput.mode==='single')layoutInput.mode='focus';
+  }
+  const layout=normalizeLayout(layoutInput,options,preview);
+  preview.view=layout.mode==='focus'?'single':layout.mode;
+  preview.selectedId=layout.selectedId;
   const timelineInput=mergeField(raw.timeline,base.timeline);
   if(plain(timelineInput)){
     if(raw.duration!==undefined)timelineInput.duration=raw.duration;
@@ -227,7 +241,7 @@ export function normalizeProject(input={}, {fallback=DEFAULT_SETTINGS}={}){
   if(audio.timelineStart>timeline.duration+1e-9||audio.timelineEnd!==null&&audio.timelineEnd>timeline.duration+1e-9)throw new Error('音轨时间范围不能超出项目总时长。');
   const project={
     format:PROJECT_FORMAT,version:PROJECT_VERSION,meta:normalizeMeta(mergeField(raw.meta,base.meta)),options,design,preview,timeline,
-    layout:normalizeLayout(mergeField(raw.layout,base.layout),options,preview),audio,beat:normalizeBeat(mergeField(raw.beat,base.beat)),
+    layout,audio,beat:normalizeBeat(mergeField(raw.beat,base.beat)),
     theme:normalizeTheme(themeInput),typography:normalizeTypography(typographyInput),layers:normalizeStudioLayers(raw.layers??base.layers??[]),
     export:normalizeExport(mergeField(raw.export,base.export)),batch:normalizeBatch(mergeField(raw.batch,base.batch))
   };
@@ -236,7 +250,7 @@ export function normalizeProject(input={}, {fallback=DEFAULT_SETTINGS}={}){
 
 export function createDefaultProject(overrides={}){
   const base={...clone(DEFAULT_SETTINGS),...clone(DEFAULT_PROJECT_EXTENSIONS),timeline:normalizeTimeline()};
-  return normalizeProject({...base,...clone(overrides)});
+  return normalizeProject({...base,...clone(overrides),layout:overrides.layout});
 }
 
 export function migrateProject(input,options){return normalizeProject(input,options);}

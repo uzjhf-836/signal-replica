@@ -76,6 +76,66 @@ test('opening and editing a shared project never rewrites local drafts',async t=
   assert.deepEqual(result.saved,storage);
 });
 
+test('imported preview wins over fallback selection in exports and drafts',async t=>{
+  const page=await studio(t);
+  const result=await page.evaluate(()=>{
+    const app=ReplicaApp;
+    app.setView('single','ez');
+    app.importSettings(JSON.stringify({version:1,preview:{view:'single',selectedId:'in'},layout:{mode:'focus'}}));
+    const exported=JSON.parse(app.exportSettings());
+    return [exported.preview.selectedId,exported.layout.selectedId,document.getElementById('side-option').value];
+  });
+  assert.deepEqual(result,['in','in','in']);
+  await page.reload();
+  await page.waitForFunction(()=>window.ReplicaApp?.getState().ready);
+  assert.equal(await page.evaluate(()=>ReplicaApp.getProject().layout.selectedId),'in');
+});
+
+test('conflicting layouts and one-sided edits keep keyframes on the visible editor',async t=>{
+  const page=await studio(t);
+  const rows=await page.evaluate(()=>{
+    const app=ReplicaApp,$=id=>document.getElementById(id);
+    const change=(id,v)=>{$(id).value=v;$(id).dispatchEvent(new Event('change'));};
+    const rows=[];
+    function check(){
+      change('side-option','in');
+      change('keyframe-property','options.selected.leftText');
+      const row=[$('display-mode').value,app.getProject().preview.view,$('side-option').value,$('keyframe-value').value];
+      $('keyframe-value').value='EDIT';
+      $('keyframe-add').click();
+      rows.push([...row,app.getProject().timeline.keyframes.at(-1).path]);
+      $('keyframe-delete').click();
+    }
+    app.setProject({preview:{view:'grid',selectedId:'at'},layout:{mode:'focus',selectedId:'ez'}});
+    check();
+    app.updateProject({layout:{mode:'grid',selectedId:'hd'}});
+    check();
+    app.updateProject({preview:{view:'single',selectedId:'ez'}});
+    check();
+    return rows;
+  });
+  assert.deepEqual(rows,[['focus','single'],['grid','grid'],['focus','single']].map(pair=>
+    [...pair,'in','<IN','options.in.leftText']));
+});
+
+test('removing a grid editor target refreshes its suggestion even when focus stays put',async t=>{
+  const page=await studio(t);
+  const result=await page.evaluate(()=>{
+    const app=ReplicaApp,$=id=>document.getElementById(id);
+    const change=(id,v)=>{$(id).value=v;$(id).dispatchEvent(new Event('change'));};
+    app.setView('grid','at');
+    change('side-option','in');
+    change('keyframe-property','options.selected.leftText');
+    const before=$('keyframe-value').value;
+    app.setOptions(app.getProject().options.filter(item=>item.id!=='in'));
+    const after=[$('side-option').value,$('keyframe-value').value];
+    $('keyframe-add').click();
+    const frame=app.getProject().timeline.keyframes.at(-1);
+    return [before,...after,frame.path,frame.value];
+  });
+  assert.deepEqual(result,['<IN','at','<AT','options.at.leftText','<AT']);
+});
+
 test('returning to focus retargets both the suggested text and the new keyframe',async t=>{
   const page=await studio(t);
   const result=await page.evaluate(()=>{

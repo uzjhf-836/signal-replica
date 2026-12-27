@@ -29,6 +29,30 @@ test('v1 and legacy option arrays migrate to complete v2 projects without mutati
   assert.throws(()=>normalizeProject({...legacy,version:99}),/不支持/);
 });
 
+test('explicit selection and mode survive fallback, legacy aliases and round trips',()=>{
+  const fallback=createDefaultProject({layout:{mode:'focus',selectedId:'at',spacing:10}});
+  const before=structuredClone(fallback);
+  for(const [input,mode,id] of [
+    [{view:'grid',selectedId:'in'},'grid','in'],
+    [{preview:{view:'single',selectedId:'hd'},layout:{grid:'2x2'}},'focus','hd'],
+    [{preview:{view:'grid',selectedId:'hd'},layout:{mode:'single',focusId:'ez'}},'focus','ez'],
+    [{layout:{mode:'paged',selectedId:'in'}},'paged','in'],
+    [{layout:{mode:'carousel'},preview:{selectedId:'ez'}},'carousel','ez']
+  ]){
+    const p=normalizeProject(input,{fallback});
+    assert.equal(p.layout.spacing,10);
+    assert.equal(p.layout.mode,mode);
+    assert.equal(p.preview.view,mode==='focus'?'single':mode);
+    assert.equal(p.layout.selectedId,id);
+    assert.equal(p.preview.selectedId,id);
+    assert.deepEqual(parseProject(serializeProject(p)),p);
+  }
+  assert.deepEqual(fallback,before);
+  const previewOnly=createDefaultProject({preview:{view:'grid',selectedId:'in'}});
+  assert.equal(previewOnly.layout.mode,'grid');
+  assert.equal(previewOnly.layout.selectedId,'in');
+});
+
 test('partial legacy imports inherit every missing Studio field from the current project',()=>{
   const current=createDefaultProject({
     meta:{name:'保留项目'},timeline:{duration:23,zoom:4},audio:{source:'none',volume:.25},

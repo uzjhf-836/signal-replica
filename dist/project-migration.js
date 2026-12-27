@@ -24,7 +24,9 @@ export function legacyProject(data) {
     selectDuration:c.gatherTime*.85/43,expandDuration:c.expandTime*.75/15,
     edgeBrightness:1-c.vignette/250,
     finalColumns:c.finalColumns,finalColumnGap:Math.round(c.finalGap*170/229),rollSpeed:c.rollSpeed,
-    motionBlur:c.trail*1.75/70,glitchStrength:c.glitch*1.5/75,flashBrightness:c.flashBrightness,
+    // A legacy zero disables RGB displacement only. Keep the Studio master
+    // enabled and let the per-option diff below retain the explicit zero.
+    motionBlur:c.trail*1.75/70,glitchStrength:c.glitch===0?1.5:c.glitch*1.5/75,flashBrightness:c.flashBrightness,
     washBrightness:c.washBrightness,numberBrightness:Math.round(c.brightness*2),
     noiseStrength:c.grain*.8/25,scanLineStrength:c.scan*.09/25,scanLineSpacing:c.scanSpacing*3
   };

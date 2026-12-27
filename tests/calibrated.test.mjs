@@ -126,6 +126,38 @@ function draw(renderer,frame,option=example){
   panel(renderer,target,option,[option],frame/30,null);
   return Buffer.from(capture.data());
 }
+function migratedPanel(preset){
+  const project=parseProject(serializeProject(legacyProject({keys:['AT'],presets:{AT:preset}})));
+  const state=createProjectRenderState(project,6);
+  const session={...owner(),design:state.design,sceneStyle:state.scene};
+  return {project,session,render:frame=>draw(session,frame,state.options[0])};
+}
+
+test('legacy RGB zero preserves independent wash, tear, inversion and tail flash',()=>{
+  const off={glitch:0,flash:0,tear:0,inversion:0};
+  const bare=migratedPanel(off);
+  for(const [field,frame,value] of [['flash',74,65],['tear',79,100],['inversion',93,100],['flash',455,65]]){
+    const active=migratedPanel({...off,[field]:value});
+    assert.equal(decode(active.project).presets.AT.glitch,0);
+    assert.ok(!active.render(frame).equals(bare.render(frame)),field+' F'+frame);
+    assert.ok(active.render(164).equals(bare.render(164)),'no residual RGB impulse');
+    active.session.design.glitchStrength=0;
+    assert.ok(active.render(frame).equals(bare.render(frame)),'Studio master off F'+frame);
+  }
+  const defaults=migratedPanel({glitch:0,tear:0});
+  assert.ok(!defaults.render(93).equals(bare.render(93)));
+});
+
+test('legacy pure white remains white for uppercase, mixed and lowercase hex',()=>{
+  const white=migratedPanel({textColor:'#ffffff'}).render(129);
+  assert.ok(!white.equals(migratedPanel({}).render(129)));
+  for(const textColor of ['#FFFFFF','#FfFffF','#ffffff']){
+    const item=migratedPanel({textColor});
+    assert.equal(decode(item.project).presets.AT.textColor,'#ffffff');
+    assert.ok(item.render(129).equals(white));
+  }
+});
+
 test('subframe freeze is independent of seeking, the first exposure and the previous option',()=>{
   for(const frame of [79,86,421]){
     const direct=draw(owner(),frame+.5);
