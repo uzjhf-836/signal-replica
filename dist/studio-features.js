@@ -80,6 +80,8 @@ export async function initStudioFeatures(app=window.ReplicaApp){
   }
   let suggestedOptionId;
   function syncKeyframeInput(){
+    // Numeric properties have no text suggestion, but still change the editor target.
+    suggestedOptionId=targetOption();
     const property=value('keyframe-property').split('.').at(-1);
     const field=$('keyframe-value');
     const side=property==='leftText'||property==='rightText';
@@ -87,7 +89,6 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     if(!side && !['value','label'].includes(property))return;
     refreshProject();
     const frame=createProjectRenderState(project,app.previewTime());
-    suggestedOptionId=targetOption();
     const option=frame.options.find(item=>item.id===suggestedOptionId);
     if(option)field.value=option[property]??(property==='leftText'?'<'+option.label:'>');
   }
@@ -107,11 +108,13 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     for(const item of project.timeline.keyframes){
       const marker=document.createElement('button');marker.type='button';marker.className='keyframe-marker';marker.classList.toggle('is-selected',item.id===selectedKeyframeId);marker.style.left=`${item.time/project.timeline.duration*100}%`;marker.title=`${item.path} · ${item.time.toFixed(3)} s`;marker.dataset.id=item.id;
       marker.addEventListener('click',()=>{selectedKeyframeId=item.id;
+        const editable=editorKeyframePath(item.path);
+        if([...$('keyframe-property').options].some(option=>option.value===editable))$('keyframe-property').value=editable;
         if(item.path.startsWith('options.')){
           $('side-option').value=item.path.split('.')[1];
           $('side-option').dispatchEvent(new Event('change'));
         }
-        const editable=editorKeyframePath(item.path);if([...$('keyframe-property').options].some(option=>option.value===editable))$('keyframe-property').value=editable;$('keyframe-value').value=typeof item.value==='object'?JSON.stringify(item.value):String(item.value);$('keyframe-easing').value=item.easing;renderKeyframes();});
+        $('keyframe-value').value=typeof item.value==='object'?JSON.stringify(item.value):String(item.value);$('keyframe-easing').value=item.easing;renderKeyframes();});
       marker.addEventListener('pointerdown',event=>{event.preventDefault();marker.setPointerCapture(event.pointerId);const rect=track.getBoundingClientRect();const move=moveEvent=>{const time=Math.max(0,Math.min(project.timeline.duration,(moveEvent.clientX-rect.left)/rect.width*project.timeline.duration));const keyframes=moveKeyframe(project.timeline.keyframes,item.id,time,{duration:project.timeline.duration});app.updateProject({timeline:{keyframes}},'关键帧已移动。');refreshProject();renderKeyframes();};marker.addEventListener('pointermove',move);marker.addEventListener('pointerup',()=>marker.removeEventListener('pointermove',move),{once:true});});
       track.append(marker);
     }

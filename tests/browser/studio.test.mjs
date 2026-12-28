@@ -136,6 +136,57 @@ test('removing a grid editor target refreshes its suggestion even when focus sta
   assert.deepEqual(result,['<IN','at','<AT','options.at.leftText','<AT']);
 });
 
+async function switchKeyframeMarkers(t){
+  const page=await studio(t);
+  await page.evaluate(()=>{
+    const $=id=>document.getElementById(id);
+    const change=(id,v)=>{$(id).value=v;$(id).dispatchEvent(new Event('change'));};
+    ReplicaApp.setView('grid','at');
+    $('advanced-open').click();
+    function add(time,id,property,input){
+      ReplicaApp.seek(time);
+      change('side-option',id);
+      change('keyframe-property','options.selected.'+property);
+      $('keyframe-value').value=input;
+      $('keyframe-add').click();
+    }
+    add(2,'at','opacity','0.6');
+    add(4,'in','leftText','IN-OLD');
+    ReplicaApp.seek(6);
+    for(const path of ['options.at.opacity','options.in.leftText']){
+      document.querySelector(`.keyframe-marker[title^="${path} "]`).click();
+    }
+  });
+  assert.equal(await page.inputValue('#side-option'),'in');
+  assert.equal(await page.inputValue('#keyframe-value'),'IN-OLD');
+  return page;
+}
+
+async function checkMarkerEntry(page,id,value){
+  assert.equal(await page.inputValue('#side-option'),id);
+  assert.equal(await page.inputValue('#keyframe-value'),value);
+  await page.click('#keyframe-add');
+  const saved=await page.evaluate(()=>ReplicaApp.getProject().timeline.keyframes.find(k=>k.time===6));
+  assert.deepEqual([saved?.path,saved?.value],[`options.${id}.leftText`,value]);
+}
+
+test('marker switch refreshes the left label when the target is deleted outside the panel',async t=>{
+  const page=await switchKeyframeMarkers(t);
+  await page.click('#advanced-close');
+  await page.locator('.remove-option').nth(2).click();
+  await page.click('#advanced-open');
+  await checkMarkerEntry(page,'at','<AT');
+});
+
+test('marker switch keeps pending left label edits across a spacing change',async t=>{
+  const page=await switchKeyframeMarkers(t);
+  await page.fill('#keyframe-value','FRESH');
+  await page.fill('#layout-spacing','12');
+  await page.press('#layout-spacing','Tab');
+  assert.equal(await page.evaluate(()=>ReplicaApp.getProject().layout.spacing),12);
+  await checkMarkerEntry(page,'in','FRESH');
+});
+
 test('returning to focus retargets both the suggested text and the new keyframe',async t=>{
   const page=await studio(t);
   const result=await page.evaluate(()=>{
