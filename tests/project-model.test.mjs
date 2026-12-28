@@ -17,6 +17,23 @@ import {
 } from '../dist/templates.js';
 import {createShareUrl,decodeShareFragment,encodeShareFragment,inspectShareLength} from '../dist/share-config.js';
 
+test('mixed path styles interpolate as one track without merging dotted layer IDs',()=>{
+  const base={layers:[{id:'a',opacity:1},{id:'a.b',opacity:1}]};
+  const frames=[
+    {id:'first',path:'/layers/a/opacity',time:2,value:0.3},
+    {id:'last',path:'layers.a.opacity',time:6,value:0.9},
+    {id:'other',path:'/layers/a.b/opacity',time:2,value:0.1}
+  ];
+  for(const [time,expected] of [[2,0.3],[4,0.6],[6,0.9]]){
+    const applied=applyKeyframes(base,frames,time);
+    const values=evaluateKeyframes(frames,time,{base});
+    assert.ok(Math.abs(applied.layers[0].opacity-expected)<1e-9);
+    assert.ok(Math.abs(values.layers.a.opacity-expected)<1e-9);
+    assert.equal(applied.layers[1].opacity,0.1);
+    assert.equal(values.layers['a.b'].opacity,0.1);
+  }
+});
+
 test('v1 and legacy option arrays migrate to complete v2 projects without mutating input',()=>{
   const legacy=structuredClone(DEFAULT_SETTINGS),snapshot=structuredClone(legacy),project=normalizeProject(legacy);
   assert.equal(project.version,PROJECT_VERSION);assert.equal(project.format,'signal-studio');
@@ -106,6 +123,27 @@ test('custom stage durations map continuously to and from the original SIGNAL cl
   }
   const scaled=normalizeTimeline({duration:35});assert.ok(Math.abs(scaled.duration-35)<1e-9);
   for(const key of STAGE_KEYS)assert.ok(Math.abs(scaled.stages[key]/DEFAULT_STAGE_DURATIONS[key]-35/ORIGINAL_SIGNAL_DURATION)<1e-9);
+});
+
+test('marker collisions: same time updates preserve ID and imported ties follow file order',()=>{
+  const path='options.at.opacity',base={options:[{id:'at',opacity:1}]};
+  for(const id of ['a','z']){
+    const first={id,path,time:1,value:0.3},last={id:'m',path:'/options/at/opacity',time:1,value:0.7};
+    const result=addKeyframe([first],last);
+    assert.deepEqual(result.map(k=>[k.id,k.value]),[[id,0.7]]);
+    assert.equal(applyKeyframes(base,[first,last],1).options[0].opacity,0.7);
+    assert.equal(applyKeyframes(base,[last,first],1).options[0].opacity,0.3);
+  }
+});
+
+test('marker collisions: copy skips occupied times and finds space before the end',()=>{
+  const path='options.at.opacity',options={duration:2};
+  const frames=[1,1.1,2].map((time,i)=>({id:String(i),time,path,value:i/3}));
+  const first=copyKeyframe(frames,'0',{newId:'copy'},options);
+  assert.ok(Math.abs(first.find(k=>k.id==='copy').time-1.2)<1e-9);
+  const second=copyKeyframe(first,'2',{newId:'tail'},options);
+  assert.deepEqual(second.map(k=>k.time),[1,1.1,1.2,1.9,2]);
+  assert.throws(()=>copyKeyframe(frames,'0',{time:2},options));
 });
 
 test('keyframe CRUD keeps stable ids, sorted time and strict timeline bounds',()=>{

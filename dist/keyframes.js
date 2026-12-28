@@ -32,6 +32,12 @@ export function parseKeyframePath(path){
   return segments;
 }
 
+// Preserve segment boundaries when an ID contains the dot separator.
+export function formatKeyframePath(parts){
+  if(!parts.some(part=>part.includes('.')))return parts.join('.');
+  return '/'+parts.map(part=>part.replaceAll('~','~0').replaceAll('/','~1')).join('/');
+}
+
 export function isSupportedKeyframePath(path){
   let parts;
   try{parts=parseKeyframePath(path);}catch{return false;}
@@ -103,11 +109,25 @@ export function normalizeKeyframes(keyframes,{duration=Infinity}={}){
   if(!Array.isArray(keyframes))throw new Error('关键帧列表格式无效。');
   const normalized=keyframes.map(keyframe=>normalizeKeyframe(keyframe,{duration}));
   if(new Set(normalized.map(keyframe=>keyframe.id)).size!==normalized.length)throw new Error('关键帧标识不能重复。');
-  return normalized.sort((a,b)=>a.time-b.time||a.path.localeCompare(b.path)||a.id.localeCompare(b.id));
+  // Stable sort keeps file order for simultaneous edits, including path aliases.
+  return normalized.sort((a,b)=>a.time-b.time);
+}
+
+const trackKey=frame=>formatKeyframePath(parseKeyframePath(frame.path));
+const sameTime=(a,b)=>Math.abs(a-b)<1e-9;
+export function keyframeAt(frames,path,time){
+  const key=formatKeyframePath(parseKeyframePath(path));
+  return frames.findLast(frame=>sameTime(frame.time,time)&&trackKey(frame)===key);
 }
 
 export function addKeyframe(keyframes,keyframe,{duration=Infinity}={}){
   const current=normalizeKeyframes(keyframes,{duration}),next=normalizeKeyframe({...keyframe,id:keyframe?.id??createId()},{duration});
+  const existing=keyframeAt(current,next.path,next.time);
+  if(existing){
+    existing.value=next.value;
+    existing.easing=next.easing;
+    return current;
+  }
   if(current.some(item=>item.id===next.id))throw new Error('关键帧标识不能重复。');
   return normalizeKeyframes([...current,next],{duration});
 }
@@ -121,14 +141,34 @@ export function removeKeyframe(keyframes,id,{duration=Infinity}={}){
 export function moveKeyframe(keyframes,id,time,{duration=Infinity}={}){
   const current=normalizeKeyframes(keyframes,{duration}),index=current.findIndex(item=>item.id===id);
   if(index<0)throw new Error('未找到该关键帧。');
-  current[index]={...current[index],time:finite(time,'关键帧时间')};
+  const nextTime=finite(time,'关键帧时间');
+  const occupied=keyframeAt(current,current[index].path,nextTime);
+  if(occupied&&occupied.id!==id)return current;
+  current[index]={...current[index],time:nextTime};
   return normalizeKeyframes(current,{duration});
 }
 
 export function copyKeyframe(keyframes,id,{newId=createId('kf-copy'),timeOffset=.1,time}={},options={}){
   const duration=options.duration??Infinity,current=normalizeKeyframes(keyframes,{duration}),source=current.find(item=>item.id===id);
   if(!source)throw new Error('未找到要复制的关键帧。');
-  const nextTime=time??Math.min(Number.isFinite(duration)?duration:Infinity,source.time+finite(timeOffset,'关键帧时间偏移'));
+  let nextTime=time;
+  if(nextTime==null){
+    const step=finite(timeOffset,'关键帧时间偏移');
+    if(!step)throw new Error('复制偏移不能为零。');
+    // Prefer the requested direction, then search backwards at the boundary.
+    for(const direction of [1,-1]){
+      for(let n=1;n<=current.length+1;n++){
+        const candidate=source.time+direction*n*step;
+        if(candidate<0||candidate>duration)break;
+        if(!current.some(frame=>sameTime(frame.time,candidate))){
+          nextTime=candidate;
+          break;
+        }
+      }
+      if(nextTime!=null)break;
+    }
+  }
+  if(nextTime==null||current.some(frame=>sameTime(frame.time,Number(nextTime))))throw new Error('没有可用的复制位置。');
   return addKeyframe(current,{...source,id:newId,time:nextTime},{duration});
 }
 
@@ -195,22 +235,30 @@ function setProjectPath(project,parts,value){
   current[parts.at(-1)]=clone(value);return true;
 }
 
-export function evaluateKeyframes(keyframes,time,{base={}}={}){
-  const normalized=normalizeKeyframes(keyframes),groups=new Map(),result={};
-  for(const keyframe of normalized){
-    const list=groups.get(keyframe.path)??[];list.push(keyframe);groups.set(keyframe.path,list);
+function keyframeTracks(keyframes){
+  const groups=new Map();
+  for(const frame of normalizeKeyframes(keyframes)){
+    const parts=parseKeyframePath(frame.path),key=formatKeyframePath(parts);
+    if(!groups.has(key))groups.set(key,{parts,track:[]});
+    const track=groups.get(key).track;
+    if(track.length&&sameTime(track.at(-1).time,frame.time))track.pop();
+    track.push(frame);
   }
-  for(const [path,track]of groups){
-    const parts=parseKeyframePath(path),baseValue=readProjectPath(base,parts);
+  return groups.values();
+}
+
+export function evaluateKeyframes(keyframes,time,{base={}}={}){
+  const result={};
+  for(const {parts,track} of keyframeTracks(keyframes)){
+    const baseValue=readProjectPath(base,parts);
     setNested(result,parts,interpolateKeyframeTrack(track,time,{baseValue}));
   }
   return result;
 }
 
 export function applyKeyframes(project,keyframes,time){
-  const result=clone(project),normalized=normalizeKeyframes(keyframes);
-  for(const path of new Set(normalized.map(keyframe=>keyframe.path))){
-    const parts=parseKeyframePath(path),track=normalized.filter(keyframe=>keyframe.path===path);
+  const result=clone(project);
+  for(const {parts,track} of keyframeTracks(keyframes)){
     setProjectPath(result,parts,interpolateKeyframeTrack(track,time,{baseValue:readProjectPath(result,parts)}));
   }
   return result;

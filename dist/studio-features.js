@@ -1,5 +1,5 @@
 import * as symbols from './reel-symbols.js';
-import {addKeyframe,copyKeyframe,moveKeyframe,parseKeyframePath,removeKeyframe} from './keyframes.js';
+import {addKeyframe,copyKeyframe,formatKeyframePath,keyframeAt,moveKeyframe,parseKeyframePath,removeKeyframe} from './keyframes.js';
 import {SignalRenderer} from './engine.js';
 import {analyzeBeatGrid,getBeatMarkers} from './beat-sync.js';
 import {BUILTIN_THEMES,THEME_COLOR_KEYS,importCustomTheme,normalizeTheme,serializeCustomTheme} from './themes.js';
@@ -41,7 +41,7 @@ export async function initStudioFeatures(app=window.ReplicaApp){
   let communityTemplates=[];try{communityTemplates=await loadCommunityTemplates();}catch(error){report(templateText('communityLoadError',{message:localizedTemplateError(error,templateLocale)}));}
 
   const refreshProject=()=>project=app.getProject();
-  const update=(patch,message)=>{app.updateProject(patch,message);refreshProject();reflect();};
+  const update=(patch,message)=>{app.updateProject(patch,message,{editorEdit:true});refreshProject();reflect();};
   const safe=action=>{try{const result=action();if(result?.catch)result.catch(error=>report(error.message));return result;}catch(error){report(error.message);}};
   const safeTemplate=action=>{try{const result=action();if(result?.catch)result.catch(error=>report(localizedTemplateError(error,templateLocale)));return result;}catch(error){report(localizedTemplateError(error,templateLocale));}};
   const templateDialog=$('template-dialog'),templateOpen=$('template-open'),templateClose=$('template-close');
@@ -69,7 +69,7 @@ export async function initStudioFeatures(app=window.ReplicaApp){
   $('timeline-zoom').addEventListener('input',()=>safe(()=>update({timeline:{zoom:number('timeline-zoom')}},'时间轴缩放已更新。')));
 
   function keyframeValue(path,raw){
-    if(/\.(?:label|value|text|leftText|rightText)$/.test(path))return String(raw);
+    if(['label','value','text','leftText','rightText'].includes(parseKeyframePath(path).at(-1)))return String(raw);
     const parsed=Number(raw);if(!raw.trim()||!Number.isFinite(parsed))throw new Error('此关键帧需要数值。');return parsed;
   }
 
@@ -106,8 +106,12 @@ export async function initStudioFeatures(app=window.ReplicaApp){
   $('selected-option').addEventListener('change',syncKeyframeInput);
   function resolvedKeyframePath(){
     const requested=value('keyframe-property');
-    if(requested.startsWith('options.selected.'))return requested.replace('options.selected.',`options.${targetOption()}.`);
-    if(requested.startsWith('layers.selected.')){if(!selectedLayerId||!selectedLayer())throw new Error('请先在“图层”面板选择一个图层。');return requested.replace('layers.selected.',`layers.${selectedLayerId}.`);}
+    const [group,target,...fields]=requested.split('.');
+    if(target==='selected'&&group==='options')return formatKeyframePath([group,targetOption(),...fields]);
+    if(target==='selected'&&group==='layers'){
+      if(!selectedLayer())throw new Error('请先在“图层”面板选择一个图层。');
+      return formatKeyframePath([group,selectedLayerId,...fields]);
+    }
     return requested;
   }
   function hasKeyframeTarget(path){
@@ -191,7 +195,12 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     }
   }
   $('keyframe-add').addEventListener('click',()=>safe(()=>{
-    const path=resolvedKeyframePath(),before=new Set(project.timeline.keyframes.map(item=>item.id)),keyframes=addKeyframe(project.timeline.keyframes,{path,time:app.previewTime(),value:keyframeValue(path,value('keyframe-value')),easing:value('keyframe-easing')},{duration:project.timeline.duration});selectedKeyframeId=keyframes.find(item=>!before.has(item.id))?.id;update({timeline:{keyframes}},'已在播放头新增关键帧。');
+    const path=resolvedKeyframePath(),time=app.previewTime();
+    const keyframes=addKeyframe(project.timeline.keyframes,{
+      path,time,value:keyframeValue(path,value('keyframe-value')),easing:value('keyframe-easing')
+    },{duration:project.timeline.duration});
+    selectedKeyframeId=keyframeAt(keyframes,path,time).id;
+    update({timeline:{keyframes}},'已保存播放头处的关键帧。');
   }));
   $('keyframe-copy').addEventListener('click',()=>safe(()=>{
     const source=selectedKeyframe();
@@ -243,8 +252,46 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     if(retarget)reflectLayer();
   }
   function reflectLayer(){const layer=selectedLayer();if(!layer)return;$('layer-type').value=layer.type;$('layer-text').value=layer.text??'';$('layer-color').value=typeof layer.fill==='string'?layer.fill:'#ffffff';$('layer-font-size').value=layer.fontSize??72;$('layer-x').value=layer.x;$('layer-y').value=layer.y;$('layer-width').value=layer.width;$('layer-height').value=layer.height;$('layer-rotation').value=layer.rotation;$('layer-opacity').value=layer.opacity;$('layer-z').value=layer.zIndex;$('layer-blend').value=layer.blendMode;$('layer-mask').value=layer.mask.type;$('layer-glow').value=layer.glow.blur;$('layer-enter').value=layer.enter.type;$('layer-enter-duration').value=layer.enter.duration;$('layer-exit').value=layer.exit.type;$('layer-exit-duration').value=layer.exit.duration;}
-  const layerPatch=()=>{const current=selectedLayer();if(!current)return null;return normalizeLayer({...current,type:value('layer-type'),text:value('layer-text'),fill:value('layer-color'),fontSize:number('layer-font-size'),x:number('layer-x'),y:number('layer-y'),width:number('layer-width'),height:number('layer-height'),rotation:number('layer-rotation'),opacity:number('layer-opacity'),zIndex:number('layer-z'),blendMode:value('layer-blend'),mask:{...current.mask,type:value('layer-mask')},glow:{...current.glow,enabled:number('layer-glow')>0,blur:number('layer-glow')},enter:{...current.enter,type:value('layer-enter'),duration:number('layer-enter-duration')},exit:{...current.exit,type:value('layer-exit'),duration:number('layer-exit-duration')}});};
-  for(const id of ['layer-type','layer-text','layer-color','layer-font-size','layer-x','layer-y','layer-width','layer-height','layer-rotation','layer-opacity','layer-z','layer-blend','layer-mask','layer-glow','layer-enter','layer-enter-duration','layer-exit','layer-exit-duration'])$(id).addEventListener('change',()=>safe(()=>{const layer=layerPatch();if(!layer)return;update({layers:project.layers.map(item=>item.id===layer.id?layer:item)},'图层已更新。');}));
+  // Only the active type is serialized. Remember the other type during editing.
+  const inactiveLayers=new Map();
+  function switchLayerType(current,type){
+    if(type===current.type)return current;
+    const previous=inactiveLayers.get(current.id);
+    inactiveLayers.set(current.id,current);
+    return {...(previous?.type===type?previous:{}),...current,type};
+  }
+  const layerFields={
+    type:'type',text:'text',color:'fill','font-size':'fontSize',x:'x',y:'y',
+    width:'width',height:'height',rotation:'rotation',opacity:'opacity',z:'zIndex',
+    blend:'blendMode',mask:'mask.type',glow:'glow.blur',enter:'enter.type',
+    'enter-duration':'enter.duration',exit:'exit.type','exit-duration':'exit.duration'
+  };
+  for(const [control,path] of Object.entries(layerFields)){
+    const input=$('layer-'+control);
+    input.addEventListener('change',()=>safe(()=>{
+      const current=selectedLayer();
+      if(!current)return;
+      const numeric=input.type==='number'||input.type==='range';
+      if(numeric&&!Number.isFinite(input.valueAsNumber)){
+        reflectLayer();
+        report('请填写有效数值，已恢复图层原值。');
+        return;
+      }
+      const next=numeric?input.valueAsNumber:input.value;
+      const [key,field]=path.split('.');
+      let layer;
+      if(key==='type')layer=switchLayerType(current,next);
+      else if(field){
+        const settings={...current[key],[field]:next};
+        if(key==='glow'){
+          settings.enabled=next>0;
+          if(settings.enabled&&!settings.strength)settings.strength=1;
+        }
+        layer={...current,[key]:settings};
+      }else layer={...current,[key]:next};
+      update({layers:project.layers.map(item=>item.id===current.id?layer:item)},'图层已更新。');
+    }));
+  }
   $('layer-add').addEventListener('click',()=>safe(()=>{const id=`layer-${Date.now().toString(36)}`,type=value('layer-type'),layer=normalizeLayer({id,type,name:type==='text'?'文字图层':'Logo 图层',text:value('layer-text')||'SIGNAL',fill:value('layer-color')||'#ffffff',fontSize:number('layer-font-size')||72,assetId:type==='image'?id:null,x:project.preview.aspect==='9:16'?540:960,y:540,width:480,height:240,zIndex:project.layers.length});selectedLayerId=id;update({layers:[...project.layers,layer]},'图层已添加。');}));
   $('layer-delete').addEventListener('click',()=>safe(()=>{
     const layer=selectedLayer();
@@ -261,7 +308,13 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     if(value('keyframe-property').startsWith('layers.'))clearKeyframeTarget('图层已删除，请重新选择参数路径。');
   }));
   const moveLayer=direction=>safe(()=>{const layer=selectedLayer();if(!layer)throw new Error('请先选择图层。');const ordered=[...project.layers].sort((a,b)=>a.zIndex-b.zIndex),index=ordered.findIndex(item=>item.id===layer.id),target=index+direction;if(target<0||target>=ordered.length)return;[ordered[index],ordered[target]]=[ordered[target],ordered[index]];update({layers:ordered.map((item,zIndex)=>({...item,zIndex}))},'图层顺序已更新。');});$('layer-up').onclick=()=>moveLayer(1);$('layer-down').onclick=()=>moveLayer(-1);
-  $('layer-file').addEventListener('change',event=>safe(async()=>{const layer=selectedLayer(),file=event.target.files?.[0];if(!layer||layer.type!=='image')throw new Error('请先选择图片图层。');if(!file)return;const info=await app.setLayerImageFile(layer.id,file);update({layers:project.layers.map(item=>item.id===layer.id?{...item,name:file.name,fileName:file.name,mimeType:file.type,width:info.width,height:info.height,assetId:layer.id}:item)},'Logo 已载入并加入最终渲染。');}));
+  $('layer-file').addEventListener('change',event=>safe(async()=>{
+    const layer=selectedLayer(),file=event.target.files?.[0];
+    if(!layer||layer.type!=='image')throw new Error('请先选择图片图层。');
+    if(!file)return;
+    event.target.value='';
+    await app.setLayerImageFile(layer.id,file);
+  }));
 
   const templatePreviewCache=new WeakMap();
   function templatePreview(template){
@@ -340,6 +393,7 @@ export async function initStudioFeatures(app=window.ReplicaApp){
   window.addEventListener('signal-project-change',event=>{
     const {replaced}=event.detail;
     if(replaced){
+      inactiveLayers.clear();
       markerDrag=null;
       selectedLayerId=null;
       selectedKeyframeId=null;
@@ -348,7 +402,13 @@ export async function initStudioFeatures(app=window.ReplicaApp){
       if(!value('keyframe-property'))$('keyframe-property').selectedIndex=0;
     }
     project=event.detail.project;reflect();
-    if(event.detail.layersChanged)reflectLayer();
+    if(event.detail.layersChanged){
+      for(const id of event.detail.replacedLayers??[])inactiveLayers.delete(id);
+      for(const id of inactiveLayers.keys()){
+        if(!project.layers.some(layer=>layer.id===id))inactiveLayers.delete(id);
+      }
+      reflectLayer();
+    }
     // A layout change can leave the editor on the same option with unsaved text.
     if(replaced||suggestedOptionId!==targetOption())syncKeyframeInput();
   });

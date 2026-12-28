@@ -411,6 +411,205 @@ test('editor regression: removing an option cleans slash and dot paths alike',as
   assert.deepEqual(paths,['/options/at/opacity']);
 });
 
+async function imageProject(t){
+  const page=await studio(t);
+  await page.evaluate(()=>{
+    ReplicaApp.setProject({layers:[{id:'logo',type:'image',name:'first'}]});
+    const canvas=document.createElement('canvas');
+    canvas.width=23;canvas.height=17;
+    const draw=CanvasRenderingContext2D.prototype.drawImage;
+    window.imageDraws=0;
+    CanvasRenderingContext2D.prototype.drawImage=function(image,...args){
+      if(image instanceof HTMLImageElement&&image.naturalWidth===23)window.imageDraws++;
+      return draw.call(this,image,...args);
+    };
+    window.chooseImage=async name=>{
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve));
+      const transfer=new DataTransfer(),input=document.getElementById('layer-file');
+      transfer.items.add(new File([blob],name,{type:'image/png'}));
+      input.files=transfer.files;
+      input.dispatchEvent(new Event('change'));
+    };
+    window.replaceLogo=()=>ReplicaApp.setProject({layers:[{type:'image',id:'logo',name:'second',fileName:'other.png',width:222}]});
+  });
+  return page;
+}
+
+test('asset isolation: replacing a project never draws an earlier image with the same ID',async t=>{
+  const page=await imageProject(t);
+  await page.evaluate(()=>window.chooseImage('first.png'));
+  await page.waitForFunction(()=>ReplicaApp.getProject().layers[0].fileName==='first.png');
+  const draws=await page.evaluate(()=>{
+    ReplicaApp.seek(6);
+    const before=window.imageDraws;
+    window.replaceLogo();
+    ReplicaApp.seek(7);
+    return [before,window.imageDraws-before];
+  });
+  assert.ok(draws[0]>0);
+  assert.equal(draws[1],0);
+});
+
+test('asset isolation: newest file wins and preset round trips retain the custom image',async t=>{
+  const page=await imageProject(t);
+  await page.evaluate(async()=>{
+    const NativeImage=window.Image;
+    window.Image=function(){
+      const image=new NativeImage();
+      Object.defineProperty(image,'onload',{set(callback){
+        image.addEventListener('load',()=>{window.finishFirst=callback;});
+      }});
+      return image;
+    };
+    await window.chooseImage('first.png');
+    window.Image=NativeImage;
+    await window.chooseImage('second.png');
+  });
+  await page.waitForFunction(()=>window.finishFirst&&ReplicaApp.getProject().layers[0].fileName==='second.png');
+  const result=await page.evaluate(async()=>{
+    window.finishFirst();
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    const app=ReplicaApp;
+    app.updateProject({layers:app.getProject().layers.map(layer=>({...layer,opacity:0.6}))});
+    app.setOptionSource({mode:'preset',presetId:'ez-zero'});
+    app.setOptionSource({mode:'custom'});
+    window.imageDraws=0;
+    app.seek(6);
+    return [app.getProject().layers[0].fileName,window.imageDraws>0];
+  });
+  assert.deepEqual(result,['second.png',true]);
+});
+
+test('asset isolation: late image decode cannot overwrite a replacement project',async t=>{
+  const page=await imageProject(t);
+  const data=await page.evaluate(async()=>{
+    let pending;
+    const NativeImage=window.Image;
+    window.Image=function(){
+      const image=new NativeImage();
+      pending=new Promise(resolve=>image.addEventListener('load',resolve));
+      return image;
+    };
+    await window.chooseImage('late.png');
+    window.replaceLogo();
+    await pending;
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    const layer=ReplicaApp.getProject().layers[0];
+    return [layer.fileName,layer.width,window.imageDraws];
+  });
+  assert.deepEqual(data,['other.png',222,0]);
+});
+
+test('asset isolation: external layer replacement discards inactive styles for reused IDs',async t=>{
+  const page=await studio(t);
+  const state=await page.evaluate(()=>{
+    const type=document.getElementById('layer-type');
+    const change=v=>{type.value=v;type.dispatchEvent(new Event('change'));};
+    ReplicaApp.setProject({layers:[{id:'same',type:'text',text:'OLD',fontSize:111}]});
+    change('image');
+    ReplicaApp.updateProject({layers:[{id:'same',type:'image',name:'replacement'}]});
+    change('text');
+    const layer=ReplicaApp.getProject().layers[0];
+    return [layer.text,layer.fontSize];
+  });
+  assert.deepEqual(state,['SIGNAL',72]);
+});
+
+test('marker collisions: editing the same time keeps the marker selected and copy moves away from the end',async t=>{
+  const page=await studio(t);
+  const result=await page.evaluate(()=>{
+    const app=ReplicaApp,duration=app.getProject().timeline.duration;
+    app.setView('grid','at');
+    app.updateProject({timeline:{keyframes:[
+      {id:'z',path:'options.at.opacity',time:1,value:0.3},
+      {id:'end',path:'options.at.opacity',time:duration,value:0.8}
+    ]}});
+    app.seek(1);
+    document.querySelector('.keyframe-marker[data-id="z"]').click();
+    document.getElementById('keyframe-value').value='0.7';
+    document.getElementById('keyframe-add').click();
+    const selected=document.querySelector('.keyframe-marker.is-selected')?.dataset.id;
+    document.querySelector('.keyframe-marker[data-id="end"]').click();
+    document.getElementById('keyframe-copy').click();
+    document.getElementById('keyframe-copy').click();
+    const frames=JSON.parse(app.exportSettings()).timeline.keyframes;
+    return [selected,frames[0].value,frames.length,new Set(frames.map(k=>k.time)).size];
+  });
+  assert.deepEqual(result,['z',0.7,4,4]);
+});
+
+async function editTextLayer(t,settings,changes){
+  const page=await studio(t);
+  return page.evaluate(({settings,changes})=>{
+    const app=ReplicaApp;
+    app.updateProject({layers:[{id:'example',type:'text',...settings}]});
+    const before=app.getProject().layers[0];
+    for(const [id,value] of changes){
+      const input=document.getElementById('layer-'+id);
+      input.value=value;
+      input.dispatchEvent(new Event('change'));
+    }
+    return [before,app.getProject().layers[0]];
+  },{settings,changes});
+}
+
+test('layer fidelity: cleared numeric fields retain their values and explicit zero works',async t=>{
+  const [before,after]=await editTextLayer(t,{x:333,y:44,fontSize:123},
+    [['x',''],['font-size',''],['y','0']]);
+  assert.deepEqual(after,{...before,y:0});
+});
+
+test('layer fidelity: inactive styling does not leak into a new project with the same ID',async t=>{
+  const page=await studio(t);
+  const result=await page.evaluate(()=>{
+    const app=ReplicaApp,input=document.getElementById('layer-type');
+    const change=type=>{input.value=type;input.dispatchEvent(new Event('change'));};
+    app.setProject({layers:[{id:'shared',type:'text',text:'PREVIOUS',fontSize:123}]});
+    change('image');
+    app.importSettings(app.exportSettings());
+    change('text');
+    const layer=app.getProject().layers[0];
+    return [layer.text,layer.fontSize];
+  });
+  assert.deepEqual(result,['SIGNAL',72]);
+});
+
+test('layer fidelity: switching types restores text styling and keeps shared edits',async t=>{
+  const [before,after]=await editTextLayer(t,{text:'HELLO',fontSize:123,fill:'#123456',fontWeight:'800'},
+    [['type','image'],['x','333'],['type','text']]);
+  assert.deepEqual(after,{...before,x:333});
+});
+
+test('layer fidelity: opacity edits preserve gradient stops',async t=>{
+  const fill={type:'linear',angle:42,stops:[{offset:0,color:'#ff0000'},{offset:1,color:'#0000ff'}]};
+  const [before,after]=await editTextLayer(t,{fill},[['opacity','0.5']]);
+  assert.deepEqual(after,{...before,opacity:0.5});
+});
+
+test('layer fidelity: opacity edits do not enable a disabled glow with saved blur',async t=>{
+  const [before,after]=await editTextLayer(t,{glow:{enabled:false,blur:9,strength:1}},[['opacity','0.5']]);
+  assert.deepEqual(after,{...before,opacity:0.5});
+});
+
+test('layer fidelity: dotted layer IDs support text and numeric markers after reimport',async t=>{
+  const page=await studio(t);
+  const saved=await page.evaluate(()=>{
+    const app=ReplicaApp,id='title.a/~1';
+    app.updateProject({layers:[{type:'text',id,text:'OLD'}]});
+    for(const [time,prop,val] of [[2,'opacity','0.4'],[4,'text','NEW']]){
+      app.seek(time);
+      const picker=document.getElementById('keyframe-property');
+      picker.value='layers.selected.'+prop;
+      picker.dispatchEvent(new Event('change'));
+      document.getElementById('keyframe-value').value=val;
+      document.getElementById('keyframe-add').click();
+    }
+    app.importSettings(app.exportSettings());
+    return app.getProject().timeline.keyframes.map(k=>[k.path,k.value]);
+  });
+  assert.deepEqual(saved,[['/layers/title.a~1~01/opacity',0.4],['/layers/title.a~1~01/text','NEW']]);
+});
+
 test('returning to focus retargets both the suggested text and the new keyframe',async t=>{
   const page=await studio(t);
   const result=await page.evaluate(()=>{

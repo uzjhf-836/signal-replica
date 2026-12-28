@@ -28,10 +28,10 @@ const state={project:initialProject,options:initialProject.options,source:{...AP
 let customDraft=structuredClone(customOptions),raf=0,clockStart=0,timeStart=0,nextId=1;
 let renderer=null,renderedDesignSignature='',customAudioAsset=null;const layerImages=new Map(),fontManager=new LocalFontManager(),audio=$('soundtrack');
 const projectDuration=()=>state.project.timeline.duration;
-function emitProjectChange({replaced=false,layersChanged=false}={}){
+function emitProjectChange({replaced=false,layersChanged=false,replacedLayers=[]}={}){
   syncProjectAudioElement();
   window.dispatchEvent(new CustomEvent('signal-project-change',{
-    detail:{replaced,layersChanged,project:structuredClone(state.project)}
+    detail:{replaced,layersChanged,replacedLayers,project:structuredClone(state.project)}
   }));
 }
 function rebuildPreviewRenderer(){
@@ -246,6 +246,8 @@ function setOptionSource(source){
   const options=resolveOptionSource(source,customDraft);
   if(state.source.mode==='custom' && source.mode==='preset'){
     suspendedProject=structuredClone(state.project);
+    suspendedImages=new Map(layerImages);
+    pendingImages.clear();
     suspendedAudio=customAudioAsset;
   }
   state.source={mode:source.mode,...(source.mode==='preset'?{presetId:source.presetId}:{})};
@@ -254,7 +256,9 @@ function setOptionSource(source){
     releaseCurrentAudio();
     customAudioAsset=suspendedAudio;
     suspendedAudio=suspendedProject=undefined;
-    return applyProject(restore,'已恢复自定义草稿。');
+    const images=suspendedImages;
+    suspendedImages=undefined;
+    return applyProject(restore,'已恢复自定义草稿。',{replaced:true,images});
   }
   replaceOptions(options);announce('');return snapshot();
 }
@@ -276,6 +280,23 @@ function setAspect(aspect,framing=state.framing){
 }
 function applyProject(input,message='项目已更新。',change={replaced:true}){
   const next=normalizeProject(input,{fallback:state.project});cancelScrub();pause(false);
+  if(change.replaced){
+    pendingImages.clear();
+    layerImages.clear();
+    for(const [id,image] of change.images??[])layerImages.set(id,image);
+  }else if(change.layersChanged){
+    const byId=new Map(next.layers.map(layer=>[layer.id,layer]));
+    change.replacedLayers=[];
+    for(const layer of state.project.layers){
+      const nextLayer=byId.get(layer.id);
+      const identityChanged=!change.editorEdit&&nextLayer&&['type','name','fileName','assetId','src']
+        .some(key=>layer[key]!==nextLayer[key]);
+      if(!nextLayer||identityChanged){
+        releaseLayerImage(layer.id);
+        change.replacedLayers.push(layer.id);
+      }else if(nextLayer.type!=='image')pendingImages.delete(layer.id);
+    }
+  }
   if(next.audio.source==='custom'&&customAudioAsset&&next.audio.name&&next.audio.name!==customAudioAsset.metadata.name){releaseCurrentAudio();}
   state.project=next;state.options=next.options;state.design=next.design;state.view=next.preview.view;state.aspect=next.preview.aspect;state.framing=next.preview.framing;state.selectedId=next.preview.selectedId;state.time=Math.min(state.time,next.timeline.duration);
   if(state.source.mode==='custom'){customDraft=structuredClone(next.options);saveCustomOptions(customDraft);}
@@ -520,10 +541,10 @@ document.addEventListener('keydown',e=>{
   if(e.code==='ArrowRight'||e.code==='ArrowLeft'){e.preventDefault();seekPreviewFrame(previewIndex()+(e.code==='ArrowRight'?1:-1));}
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();});
-window.addEventListener('pagehide',()=>{frameExportController?.abort();releaseCurrentAudio();void suspendedAudio?.dispose();fontManager.disposeAll();for(const url of layerImageUrls.values())URL.revokeObjectURL(url);renderer?.dispose();},{once:true});
+window.addEventListener('pagehide',()=>{frameExportController?.abort();releaseCurrentAudio();void suspendedAudio?.dispose();fontManager.disposeAll();pendingImages.clear();renderer?.dispose();},{once:true});
 audio.addEventListener('ended',()=>{if(state.playing&&state.sound)syncAudioToProjectTime(state.time,true);});
 audio.addEventListener('error',()=>{if(state.sound){state.sound=false;timeStart=state.time;clockStart=performance.now();updateSoundButton();announce('音频加载失败，画面仍可预览。');}});
-function updateProject(patch,message='项目设置已更新。'){
+function updateProject(patch,message='项目设置已更新。',{editorEdit=false}={}){
   if(!patch||typeof patch!=='object'||Array.isArray(patch))throw new Error('项目更新格式无效。');
   // Let normalizeProject resolve partial layout/preview fields against state.project.
   const merged={...state.project,...patch,preview:patch.preview,layout:patch.layout};
@@ -532,7 +553,7 @@ function updateProject(patch,message='项目设置已更新。'){
   if(patch.theme?.colors)merged.theme.colors={...state.project.theme.colors,...patch.theme.colors};
   if(patch.typography?.number)merged.typography.number={...state.project.typography.number,...patch.typography.number};
   if(patch.typography?.text)merged.typography.text={...state.project.typography.text,...patch.typography.text};
-  return applyProject(merged,message,{layersChanged:patch.layers!==undefined});
+  return applyProject(merged,message,{layersChanged:patch.layers!==undefined,editorEdit});
 }
 async function setCustomAudioFile(file){
   const next=await createManagedAudioAsset(file);releaseCurrentAudio();customAudioAsset=next;audio.src=next.objectUrl;
@@ -548,15 +569,36 @@ async function loadProjectFont(file,target='text'){
   const metadata=await fontManager.load(file),fonts=[...state.project.typography.fonts.filter(font=>font.id!==metadata.id),metadata];
   updateProject({typography:{fonts,[target]:{...state.project.typography[target],family:metadata.family}}},`已为${target==='number'?'数字':'文字'}载入字体“${metadata.family}”。`);return metadata;
 }
-const layerImageUrls=new Map();
+const pendingImages=new Map();
 async function setLayerImageFile(layerId,file){
   const metadata=inspectLayerImageFile(file);
   const url=URL.createObjectURL(file),image=new Image();image.decoding='async';
-  try{await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(new Error('图片无法解码。'));image.src=url;});assertLayerImageDimensions(image);}
-  catch(error){URL.revokeObjectURL(url);throw error;}
-  const previous=layerImageUrls.get(layerId);if(previous)URL.revokeObjectURL(previous);layerImageUrls.set(layerId,url);layerImages.set(layerId,image);draw();return{name:metadata.name,width:image.naturalWidth,height:image.naturalHeight};
+  pendingImages.set(layerId,image);
+  try{
+    await new Promise((resolve,reject)=>{
+      image.onload=resolve;
+      image.onerror=()=>reject(new Error('图片无法解码。'));
+      image.src=url;
+    });
+    if(pendingImages.get(layerId)!==image)return null;
+    assertLayerImageDimensions(image);
+  }catch(error){
+    if(pendingImages.get(layerId)!==image)return null;
+    throw error;
+  }finally{
+    URL.revokeObjectURL(url);
+    if(pendingImages.get(layerId)===image)pendingImages.delete(layerId);
+  }
+  if(!state.project.layers.some(layer=>layer.id===layerId&&layer.type==='image'))return null;
+  layerImages.set(layerId,image);
+  const width=image.naturalWidth,height=image.naturalHeight;
+  const layers=state.project.layers.map(layer=>layer.id===layerId
+    ?{...layer,name:metadata.name,fileName:metadata.name,mimeType:file.type,width,height,assetId:layerId}
+    :layer);
+  updateProject({layers},'Logo 已载入并加入最终渲染。',{editorEdit:true});
+  return {name:metadata.name,width,height};
 }
-function releaseLayerImage(layerId){const url=layerImageUrls.get(layerId);if(url)URL.revokeObjectURL(url);layerImageUrls.delete(layerId);return layerImages.delete(layerId);}
+function releaseLayerImage(layerId){pendingImages.delete(layerId);return layerImages.delete(layerId);}
 const videoExportOptions=config=>({options:structuredClone(state.options),design:structuredClone(state.design),view:state.view,selectedId:state.selectedId,aspect:state.aspect,framing:state.framing,quality:'1080p',start:0,end:projectDuration(),duration:projectDuration(),fps:30,includeAudio:true,project:structuredClone(state.project),runtimeAssets:{images:layerImages},audioSource:state.project.audio.source,audioBuffer:customAudioAsset?.audioBuffer,audioSettings:state.project.audio,...config});
 window.ReplicaApp=Object.freeze({
   getState:snapshot,previewTime,getProject:()=>structuredClone(state.project),getCustomAudioBuffer:()=>customAudioAsset?.audioBuffer??null,setProject:project=>applyProject(project),updateProject,setCustomAudioFile,setAudioSource,loadProjectFont,setLayerImageFile,releaseLayerImage,setOptions,setView,setAspect,setOptionSource,setDesign,importSettings:applyImport,exportSettings:()=>serializeProject(state.project),exportFrames:config=>exportFrameZip(videoExportOptions(config)),
@@ -570,7 +612,7 @@ const fullProjectKey = 'signal-studio-full-project-v2';
 // A share link is a temporary session even after edits.
 const sharedSession=location.hash.startsWith(SHARE_FRAGMENT_PREFIX);
 let savingEnabled=false;
-let suspendedProject,suspendedAudio;
+let suspendedProject,suspendedAudio,suspendedImages;
 function releaseCurrentAudio(){
   if(customAudioAsset!==suspendedAudio)void customAudioAsset?.dispose();
   customAudioAsset=null;
