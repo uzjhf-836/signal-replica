@@ -1,5 +1,5 @@
 import * as symbols from './reel-symbols.js';
-import {addKeyframe,copyKeyframe,moveKeyframe,removeKeyframe} from './keyframes.js';
+import {addKeyframe,copyKeyframe,moveKeyframe,parseKeyframePath,removeKeyframe} from './keyframes.js';
 import {SignalRenderer} from './engine.js';
 import {analyzeBeatGrid,getBeatMarkers} from './beat-sync.js';
 import {BUILTIN_THEMES,THEME_COLOR_KEYS,importCustomTheme,normalizeTheme,serializeCustomTheme} from './themes.js';
@@ -70,7 +70,7 @@ export async function initStudioFeatures(app=window.ReplicaApp){
 
   function keyframeValue(path,raw){
     if(/\.(?:label|value|text|leftText|rightText)$/.test(path))return String(raw);
-    const parsed=Number(raw);if(!Number.isFinite(parsed))throw new Error('此关键帧需要数值。');return parsed;
+    const parsed=Number(raw);if(!raw.trim()||!Number.isFinite(parsed))throw new Error('此关键帧需要数值。');return parsed;
   }
 
   function targetOption(){
@@ -78,10 +78,19 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     const target=$('side-option').value;
     return project.options.some(o=>o.id===target)?target:project.preview.selectedId;
   }
-  let suggestedOptionId;
+  let suggestedOptionId=targetOption();
+  function clearKeyframeTarget(message){
+    $('keyframe-property').selectedIndex=-1;
+    $('keyframe-value').value='';
+    $('keyframe-value').placeholder='请重新选择参数路径';
+    $('keyframe-add').disabled=true;
+    report(message);
+  }
   function syncKeyframeInput(){
     // Numeric properties have no text suggestion, but still change the editor target.
     suggestedOptionId=targetOption();
+    if(!value('keyframe-property'))return;
+    $('keyframe-add').disabled=false;
     const property=value('keyframe-property').split('.').at(-1);
     const field=$('keyframe-value');
     const side=property==='leftText'||property==='rightText';
@@ -101,28 +110,97 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     if(requested.startsWith('layers.selected.')){if(!selectedLayerId||!selectedLayer())throw new Error('请先在“图层”面板选择一个图层。');return requested.replace('layers.selected.',`layers.${selectedLayerId}.`);}
     return requested;
   }
-  const editorKeyframePath=path=>String(path).replace(/^options\.[^.]+\./,'options.selected.').replace(/^layers\.[^.]+\./,'layers.selected.');
+  function hasKeyframeTarget(path){
+    const [group,id]=parseKeyframePath(path);
+    return !['options','layers'].includes(group)||project[group].some(entry=>entry.id===id);
+  }
+  function editMarker(item){
+    selectedKeyframeId=item.id;
+    const [group,id,...parts]=parseKeyframePath(item.path);
+    const targeted=group==='options'||group==='layers';
+    const editable=targeted?[group,'selected',...parts].join('.'):item.path;
+    const picker=$('keyframe-property');
+    if(!hasKeyframeTarget(item.path)||
+       ![...picker.options].some(option=>option.value===editable)){
+      clearKeyframeTarget(`无法在面板中编辑 ${item.path}，请重新选择参数路径。`);
+      return;
+    }
+    picker.value=editable;
+    if(group==='options'){
+      $('side-option').value=id;
+      $('side-option').dispatchEvent(new Event('change'));
+    }else{
+      if(group==='layers'){
+        selectedLayerId=id;
+        renderLayers();
+        reflectLayer();
+      }
+      syncKeyframeInput();
+    }
+    $('keyframe-value').value=String(item.value);
+    $('keyframe-easing').value=item.easing;
+  }
   function selectedKeyframe(){return project.timeline.keyframes.find(item=>item.id===selectedKeyframeId);}
+  let markerDrag=null;
+  function startMarkerDrag(event,id){
+    if(markerDrag||event.button!==0||!event.isPrimary)return;
+    event.preventDefault();
+    const marker=event.currentTarget,track=marker.parentElement;
+    const {pointerId}=event;
+    marker.setPointerCapture(pointerId);
+    const drag=markerDrag={id,marker};
+    const listeners=new AbortController();
+    const move=e=>{
+      if(e.pointerId!==pointerId||markerDrag!==drag)return;
+      const rect=track.getBoundingClientRect(),duration=project.timeline.duration;
+      if(!rect.width)return;
+      const time=Math.max(0,Math.min(duration,(e.clientX-rect.left)/rect.width*duration));
+      const keyframes=moveKeyframe(project.timeline.keyframes,id,time,{duration});
+      drag.moved=true;
+      app.updateProject({timeline:{keyframes}},'关键帧已移动。');
+    };
+    const finish=e=>{
+      if(e.pointerId!==pointerId)return;
+      listeners.abort();
+      if(markerDrag!==drag)return;
+      markerDrag=null;
+      if(drag.moved)renderKeyframes();
+    };
+    marker.addEventListener('pointermove',move,{signal:listeners.signal});
+    for(const type of ['pointerup','pointercancel','lostpointercapture']){
+      marker.addEventListener(type,finish,{signal:listeners.signal});
+    }
+  }
   function renderKeyframes(){
+    // Replacing the captured button mid-drag would discard subsequent pointer events.
+    if(markerDrag){
+      const item=project.timeline.keyframes.find(k=>k.id===markerDrag.id);
+      if(item){
+        markerDrag.marker.style.left=`${item.time/project.timeline.duration*100}%`;
+        return;
+      }
+      markerDrag=null;
+    }
     const track=$('keyframe-track');track.replaceChildren();track.style.width=`${Math.max(100,project.timeline.zoom*100)}%`;
     for(const item of project.timeline.keyframes){
       const marker=document.createElement('button');marker.type='button';marker.className='keyframe-marker';marker.classList.toggle('is-selected',item.id===selectedKeyframeId);marker.style.left=`${item.time/project.timeline.duration*100}%`;marker.title=`${item.path} · ${item.time.toFixed(3)} s`;marker.dataset.id=item.id;
-      marker.addEventListener('click',()=>{selectedKeyframeId=item.id;
-        const editable=editorKeyframePath(item.path);
-        if([...$('keyframe-property').options].some(option=>option.value===editable))$('keyframe-property').value=editable;
-        if(item.path.startsWith('options.')){
-          $('side-option').value=item.path.split('.')[1];
-          $('side-option').dispatchEvent(new Event('change'));
-        }
-        $('keyframe-value').value=typeof item.value==='object'?JSON.stringify(item.value):String(item.value);$('keyframe-easing').value=item.easing;renderKeyframes();});
-      marker.addEventListener('pointerdown',event=>{event.preventDefault();marker.setPointerCapture(event.pointerId);const rect=track.getBoundingClientRect();const move=moveEvent=>{const time=Math.max(0,Math.min(project.timeline.duration,(moveEvent.clientX-rect.left)/rect.width*project.timeline.duration));const keyframes=moveKeyframe(project.timeline.keyframes,item.id,time,{duration:project.timeline.duration});app.updateProject({timeline:{keyframes}},'关键帧已移动。');refreshProject();renderKeyframes();};marker.addEventListener('pointermove',move);marker.addEventListener('pointerup',()=>marker.removeEventListener('pointermove',move),{once:true});});
+      marker.addEventListener('click',()=>{editMarker(item);renderKeyframes();});
+      marker.style.touchAction='none';
+      marker.addEventListener('pointerdown',event=>startMarkerDrag(event,item.id));
       track.append(marker);
     }
   }
   $('keyframe-add').addEventListener('click',()=>safe(()=>{
     const path=resolvedKeyframePath(),before=new Set(project.timeline.keyframes.map(item=>item.id)),keyframes=addKeyframe(project.timeline.keyframes,{path,time:app.previewTime(),value:keyframeValue(path,value('keyframe-value')),easing:value('keyframe-easing')},{duration:project.timeline.duration});selectedKeyframeId=keyframes.find(item=>!before.has(item.id))?.id;update({timeline:{keyframes}},'已在播放头新增关键帧。');
   }));
-  $('keyframe-copy').addEventListener('click',()=>safe(()=>{if(!selectedKeyframe())throw new Error('请先选择关键帧。');const keyframes=copyKeyframe(project.timeline.keyframes,selectedKeyframeId,{timeOffset:.1},{duration:project.timeline.duration});selectedKeyframeId=keyframes.find(item=>!project.timeline.keyframes.some(old=>old.id===item.id))?.id;update({timeline:{keyframes}},'关键帧已复制。');}));
+  $('keyframe-copy').addEventListener('click',()=>safe(()=>{
+    const source=selectedKeyframe();
+    if(!source)throw new Error('请先选择关键帧。');
+    if(!hasKeyframeTarget(source.path))throw new Error('目标图层或选项不存在，无法复制关键帧。');
+    const keyframes=copyKeyframe(project.timeline.keyframes,source.id,{timeOffset:.1},{duration:project.timeline.duration});
+    selectedKeyframeId=keyframes.find(item=>!project.timeline.keyframes.some(old=>old.id===item.id))?.id;
+    update({timeline:{keyframes}},'关键帧已复制。');
+  }));
   $('keyframe-delete').addEventListener('click',()=>safe(()=>{if(!selectedKeyframe())throw new Error('请先选择关键帧。');const keyframes=removeKeyframe(project.timeline.keyframes,selectedKeyframeId,{duration:project.timeline.duration});selectedKeyframeId=null;update({timeline:{keyframes}},'关键帧已删除。');}));
 
   function themeList(){return[...BUILTIN_THEMES,...customThemes];}
@@ -151,12 +229,37 @@ export async function initStudioFeatures(app=window.ReplicaApp){
   function renderBeatMarkers(){const host=$('beat-markers');host.replaceChildren();if(!project.beat.enabled)return;for(const marker of getBeatMarkers({start:0,end:project.timeline.duration,bpm:project.beat.bpm,offset:project.beat.offset,subdivision:project.beat.subdivision})){const line=document.createElement('span');line.className=`beat-marker${marker.major?' major':''}`;line.style.left=`${marker.time/project.timeline.duration*100}%`;line.title=`${marker.time.toFixed(3)} s`;host.append(line);}}
 
   function selectedLayer(){return project.layers.find(layer=>layer.id===selectedLayerId);}
-  function renderLayers(){const host=$('layers-list');host.replaceChildren();for(const layer of project.layers){const button=createLayerListButton(layer,{selected:layer.id===selectedLayerId,onSelect:()=>{selectedLayerId=layer.id;renderLayers();reflectLayer();}});host.append(button);}if(!selectedLayerId&&project.layers[0]){selectedLayerId=project.layers[0].id;renderLayers();reflectLayer();}}
+  function renderLayers(){
+    const host=$('layers-list');
+    const retarget=!selectedLayer();
+    if(retarget)selectedLayerId=project.layers[0]?.id??null;
+    host.replaceChildren();
+    for(const layer of project.layers){
+      host.append(createLayerListButton(layer,{
+        selected:layer.id===selectedLayerId,
+        onSelect:()=>{selectedLayerId=layer.id;renderLayers();reflectLayer();}
+      }));
+    }
+    if(retarget)reflectLayer();
+  }
   function reflectLayer(){const layer=selectedLayer();if(!layer)return;$('layer-type').value=layer.type;$('layer-text').value=layer.text??'';$('layer-color').value=typeof layer.fill==='string'?layer.fill:'#ffffff';$('layer-font-size').value=layer.fontSize??72;$('layer-x').value=layer.x;$('layer-y').value=layer.y;$('layer-width').value=layer.width;$('layer-height').value=layer.height;$('layer-rotation').value=layer.rotation;$('layer-opacity').value=layer.opacity;$('layer-z').value=layer.zIndex;$('layer-blend').value=layer.blendMode;$('layer-mask').value=layer.mask.type;$('layer-glow').value=layer.glow.blur;$('layer-enter').value=layer.enter.type;$('layer-enter-duration').value=layer.enter.duration;$('layer-exit').value=layer.exit.type;$('layer-exit-duration').value=layer.exit.duration;}
   const layerPatch=()=>{const current=selectedLayer();if(!current)return null;return normalizeLayer({...current,type:value('layer-type'),text:value('layer-text'),fill:value('layer-color'),fontSize:number('layer-font-size'),x:number('layer-x'),y:number('layer-y'),width:number('layer-width'),height:number('layer-height'),rotation:number('layer-rotation'),opacity:number('layer-opacity'),zIndex:number('layer-z'),blendMode:value('layer-blend'),mask:{...current.mask,type:value('layer-mask')},glow:{...current.glow,enabled:number('layer-glow')>0,blur:number('layer-glow')},enter:{...current.enter,type:value('layer-enter'),duration:number('layer-enter-duration')},exit:{...current.exit,type:value('layer-exit'),duration:number('layer-exit-duration')}});};
   for(const id of ['layer-type','layer-text','layer-color','layer-font-size','layer-x','layer-y','layer-width','layer-height','layer-rotation','layer-opacity','layer-z','layer-blend','layer-mask','layer-glow','layer-enter','layer-enter-duration','layer-exit','layer-exit-duration'])$(id).addEventListener('change',()=>safe(()=>{const layer=layerPatch();if(!layer)return;update({layers:project.layers.map(item=>item.id===layer.id?layer:item)},'图层已更新。');}));
   $('layer-add').addEventListener('click',()=>safe(()=>{const id=`layer-${Date.now().toString(36)}`,type=value('layer-type'),layer=normalizeLayer({id,type,name:type==='text'?'文字图层':'Logo 图层',text:value('layer-text')||'SIGNAL',fill:value('layer-color')||'#ffffff',fontSize:number('layer-font-size')||72,assetId:type==='image'?id:null,x:project.preview.aspect==='9:16'?540:960,y:540,width:480,height:240,zIndex:project.layers.length});selectedLayerId=id;update({layers:[...project.layers,layer]},'图层已添加。');}));
-  $('layer-delete').addEventListener('click',()=>safe(()=>{const layer=selectedLayer();if(!layer)throw new Error('请先选择图层。');const id=layer.id;selectedLayerId=null;app.releaseLayerImage?.(id);update({layers:project.layers.filter(item=>item.id!==id)},'图层已删除。');}));
+  $('layer-delete').addEventListener('click',()=>safe(()=>{
+    const layer=selectedLayer();
+    if(!layer)throw new Error('请先选择图层。');
+    const keyframes=project.timeline.keyframes.filter(frame=>{
+      const [group,id]=parseKeyframePath(frame.path);
+      return group!=='layers'||id!==layer.id;
+    });
+    const layers=project.layers.filter(item=>item.id!==layer.id);
+    selectedLayerId=null;
+    update({layers,timeline:{keyframes}},'图层已删除。');
+    app.releaseLayerImage?.(layer.id);
+    if(!selectedKeyframe())selectedKeyframeId=null;
+    if(value('keyframe-property').startsWith('layers.'))clearKeyframeTarget('图层已删除，请重新选择参数路径。');
+  }));
   const moveLayer=direction=>safe(()=>{const layer=selectedLayer();if(!layer)throw new Error('请先选择图层。');const ordered=[...project.layers].sort((a,b)=>a.zIndex-b.zIndex),index=ordered.findIndex(item=>item.id===layer.id),target=index+direction;if(target<0||target>=ordered.length)return;[ordered[index],ordered[target]]=[ordered[target],ordered[index]];update({layers:ordered.map((item,zIndex)=>({...item,zIndex}))},'图层顺序已更新。');});$('layer-up').onclick=()=>moveLayer(1);$('layer-down').onclick=()=>moveLayer(-1);
   $('layer-file').addEventListener('change',event=>safe(async()=>{const layer=selectedLayer(),file=event.target.files?.[0];if(!layer||layer.type!=='image')throw new Error('请先选择图片图层。');if(!file)return;const info=await app.setLayerImageFile(layer.id,file);update({layers:project.layers.map(item=>item.id===layer.id?{...item,name:file.name,fileName:file.name,mimeType:file.type,width:info.width,height:info.height,assetId:layer.id}:item)},'Logo 已载入并加入最终渲染。');}));
 
@@ -235,11 +338,19 @@ export async function initStudioFeatures(app=window.ReplicaApp){
     for(const [key,id]of Object.entries(beatFields)){const input=$(id);if(input.type==='checkbox')input.checked=project.beat[key];else input.value=project.beat[key];}renderBeatMarkers();renderLayers();renderTemplates();
   }
   window.addEventListener('signal-project-change',event=>{
-    const previousMode=project.layout.mode,previousId=project.layout.selectedId;
+    const {replaced}=event.detail;
+    if(replaced){
+      markerDrag=null;
+      selectedLayerId=null;
+      selectedKeyframeId=null;
+      $('keyframe-value').value='';
+      $('keyframe-easing').value='linear';
+      if(!value('keyframe-property'))$('keyframe-property').selectedIndex=0;
+    }
     project=event.detail.project;reflect();
-    // Removing a grid option can retarget the picker without changing focus.
-    if(previousMode!==project.layout.mode || previousId!==project.layout.selectedId ||
-       (suggestedOptionId!=null && suggestedOptionId!==targetOption()))syncKeyframeInput();
+    if(event.detail.layersChanged)reflectLayer();
+    // A layout change can leave the editor on the same option with unsaved text.
+    if(replaced||suggestedOptionId!==targetOption())syncKeyframeInput();
   });
   window.addEventListener('pagehide',()=>queue.dispose(),{once:true});
   if(location.hash.startsWith(SHARE_FRAGMENT_PREFIX))safe(()=>{app.setProject(decodeShareFragment(location.hash));refreshProject();report('分享预览不会覆盖本地草稿。要保留修改请导出配置，本地资源需重新选择。');});

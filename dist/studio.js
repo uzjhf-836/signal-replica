@@ -12,6 +12,7 @@ import {GIF_PROFILES,DEFAULT_GIF_PROFILE,gifSettings} from './gif-options.js';
 import {assertRasterResourceBudget,getExportResolution} from './export-plan.js';
 import {createDefaultProject,normalizeProject,parseProject,serializeProject} from './project-model.js';
 import {createProjectRenderState} from './project-runtime.js';
+import {parseKeyframePath} from './keyframes.js';
 import {assertProjectImageAssets} from './render-export.js';
 import {createManagedAudioAsset,getAudioPlaybackState} from './audio-project.js';
 import {LocalFontManager} from './font-manager.js';
@@ -27,7 +28,12 @@ const state={project:initialProject,options:initialProject.options,source:{...AP
 let customDraft=structuredClone(customOptions),raf=0,clockStart=0,timeStart=0,nextId=1;
 let renderer=null,renderedDesignSignature='',customAudioAsset=null;const layerImages=new Map(),fontManager=new LocalFontManager(),audio=$('soundtrack');
 const projectDuration=()=>state.project.timeline.duration;
-function emitProjectChange(){syncProjectAudioElement();window.dispatchEvent(new CustomEvent('signal-project-change',{detail:{project:structuredClone(state.project)}}));}
+function emitProjectChange({replaced=false,layersChanged=false}={}){
+  syncProjectAudioElement();
+  window.dispatchEvent(new CustomEvent('signal-project-change',{
+    detail:{replaced,layersChanged,project:structuredClone(state.project)}
+  }));
+}
 function rebuildPreviewRenderer(){
   if(renderer?.mapping.aspect===state.aspect && renderer.mapping.framing===state.framing)return;
   renderer?.dispose();renderedDesignSignature='';const {width,height}=ASPECTS[state.aspect];$('scene').width=width;$('scene').height=height;
@@ -227,7 +233,11 @@ function renderEditor(){
 function replaceOptions(options){
   const validated=validateOptions(options);state.options=validated;
   if(!state.options.some(o=>o.id===state.selectedId))state.selectedId=state.options[0].id;
-  const optionIds=new Set(validated.map(option=>option.id)),keyframes=state.project.timeline.keyframes.filter(frame=>{const match=/^options\.([^.]+)\./.exec(frame.path);return !match||optionIds.has(match[1]);});
+  const optionIds=new Set(validated.map(option=>option.id));
+  const keyframes=state.project.timeline.keyframes.filter(frame=>{
+    const [group,id]=parseKeyframePath(frame.path);
+    return group!=='options'||optionIds.has(id);
+  });
   state.project=normalizeProject({...state.project,options:validated,preview:{...state.project.preview,selectedId:state.selectedId},layout:{...state.project.layout,selectedId:state.selectedId,order:validated.map(option=>option.id)},timeline:{...state.project.timeline,keyframes}});
   if(state.source.mode==='custom'){customDraft=structuredClone(validated);saveCustomOptions(customDraft);}renderEditor();draw();emitProjectChange();
 }
@@ -264,7 +274,7 @@ function setAspect(aspect,framing=state.framing){
   const {width,height}=ASPECTS[aspect];$('resolution').textContent=`${width} × ${height}`;
   $('aspect-note').textContent=`${aspect} · ${framing==='crop'?'居中裁剪':framing==='fit'?'自适应缩放':'智能重排'} · ${width} × ${height}`;$('aspect-note').hidden=aspect==='16:9'&&framing==='crop';rebuildPreviewRenderer();draw();emitProjectChange();return snapshot();
 }
-function applyProject(input,message='项目已更新。'){
+function applyProject(input,message='项目已更新。',change={replaced:true}){
   const next=normalizeProject(input,{fallback:state.project});cancelScrub();pause(false);
   if(next.audio.source==='custom'&&customAudioAsset&&next.audio.name&&next.audio.name!==customAudioAsset.metadata.name){releaseCurrentAudio();}
   state.project=next;state.options=next.options;state.design=next.design;state.view=next.preview.view;state.aspect=next.preview.aspect;state.framing=next.preview.framing;state.selectedId=next.preview.selectedId;state.time=Math.min(state.time,next.timeline.duration);
@@ -275,7 +285,7 @@ function applyProject(input,message='项目已更新。'){
   reflectDesign();renderEditor();rebuildPreviewRenderer();$('stage').dataset.aspect=state.aspect;$('aspect-select').value=state.aspect;
   const {width,height}=ASPECTS[state.aspect];$('resolution').textContent=`${width} × ${height}`;
   $('view-grid').setAttribute('aria-pressed',String(state.view==='grid'));$('view-single').setAttribute('aria-pressed',String(['single','focus'].includes(state.view)));$('single-select-wrap').hidden=!['single','focus'].includes(state.view);
-  syncProjectAudioElement();draw();updatePlayButton();emitProjectChange();announce(message);return snapshot();
+  syncProjectAudioElement();draw();updatePlayButton();emitProjectChange(change);announce(message);return snapshot();
 }
 function applyImport(text){
   if(state.source.mode!=='custom')throw new Error('预设模式下不能导入。');
@@ -522,7 +532,7 @@ function updateProject(patch,message='项目设置已更新。'){
   if(patch.theme?.colors)merged.theme.colors={...state.project.theme.colors,...patch.theme.colors};
   if(patch.typography?.number)merged.typography.number={...state.project.typography.number,...patch.typography.number};
   if(patch.typography?.text)merged.typography.text={...state.project.typography.text,...patch.typography.text};
-  return applyProject(merged,message);
+  return applyProject(merged,message,{layersChanged:patch.layers!==undefined});
 }
 async function setCustomAudioFile(file){
   const next=await createManagedAudioAsset(file);releaseCurrentAudio();customAudioAsset=next;audio.src=next.objectUrl;
@@ -594,13 +604,13 @@ function restoreLocalProject(){
 // Absent fields follow the option name automatically. Empty strings are
 // explicit overrides, so either side can be hidden independently.
 let previousSelection;
-function reflectSides(){
+function reflectSides(event){
   const picker=$('side-option');
   for(const id of ['side-left','side-right','side-left-reset','side-right-reset']){
     $(id).disabled=state.source.mode==='preset';
   }
   const focused=state.view==='single'||state.view==='focus';
-  const id=focused || state.selectedId!==previousSelection ? state.selectedId : picker.value;
+  const id=event?.detail?.replaced || focused || state.selectedId!==previousSelection ? state.selectedId : picker.value;
   previousSelection=state.selectedId;
   picker.replaceChildren(...state.options.map(o=>new Option(o.label+' · '+o.value,o.id)));
   picker.value=state.options.some(o=>o.id===id)?id:state.selectedId;

@@ -187,6 +187,230 @@ test('marker switch keeps pending left label edits across a spacing change',asyn
   await checkMarkerEntry(page,'in','FRESH');
 });
 
+test('marker switch preserves pending text across layouts with the same target',async t=>{
+  const page=await switchKeyframeMarkers(t);
+  await page.fill('#keyframe-value','FRESH');
+  for(const mode of ['carousel','paged','grid']){
+    await page.selectOption('#display-mode',mode);
+    assert.equal(await page.inputValue('#side-option'),'in');
+    assert.equal(await page.inputValue('#keyframe-value'),'FRESH');
+  }
+  await checkMarkerEntry(page,'in','FRESH');
+});
+
+async function layerMarkers(t){
+  const page=await studio(t);
+  await page.evaluate(()=>{
+    ReplicaApp.updateProject({
+      layers:['first','second'].map(id=>({id,type:'text',text:id})),
+      timeline:{keyframes:[
+        {id:'a',time:1,path:'layers.first.opacity',value:0.6},
+        {id:'b',time:2,path:'layers.second.opacity',value:0.8},
+        {id:'c',time:3,path:'layers.second.scaleX',value:1.6},
+        {id:'d',time:4,path:'options.at.leftText',value:'AT-OLD'}
+      ]}
+    });
+    ReplicaApp.seek(6);
+    document.getElementById('advanced-open').click();
+  });
+  return page;
+}
+
+test('layer marker retargets the layer editor and the next keyframe',async t=>{
+  const page=await layerMarkers(t);
+  await page.evaluate(()=>{
+    document.querySelector('[data-id="b"].keyframe-marker').click();
+    document.getElementById('keyframe-add').click();
+  });
+  assert.equal(await page.inputValue('#layer-text'),'second');
+  const saved=await page.evaluate(()=>ReplicaApp.getProject().timeline.keyframes.at(-1));
+  assert.deepEqual([saved.time,saved.path,saved.value],[6,'layers.second.opacity',0.8]);
+});
+
+test('deleting a layer removes only its tracks and clears its pending input',async t=>{
+  const page=await layerMarkers(t);
+  const ids=await page.evaluate(()=>{
+    document.querySelectorAll('.layer-item')[1].click();
+    document.querySelector('.keyframe-marker[data-id="b"]').click();
+    document.getElementById('layer-delete').click();
+    return ReplicaApp.getProject().timeline.keyframes.map(k=>k.id);
+  });
+  assert.deepEqual(ids,['a','d']);
+  assert.equal(await page.locator('.keyframe-marker').count(),2);
+  assert.equal(await page.inputValue('#layer-text'),'first');
+  assert.equal(await page.isDisabled('#keyframe-add'),true);
+});
+
+test('a missing layer marker cannot write to a surviving layer and a valid marker restores editing',async t=>{
+  const page=await layerMarkers(t);
+  const result=await page.evaluate(()=>{
+    const app=ReplicaApp,project=app.getProject();
+    project.layers=project.layers.filter(layer=>layer.id==='first');
+    app.setProject(project);
+    const add=document.getElementById('keyframe-add');
+    document.querySelector('.keyframe-marker[data-id="b"]').click();
+    add.click();
+    const blocked=[add.disabled,app.getProject().timeline.keyframes.length];
+    document.querySelector('.keyframe-marker[data-id="a"]').click();
+    app.seek(6);
+    add.click();
+    const saved=app.getProject().timeline.keyframes.at(-1);
+    return [...blocked,add.disabled,saved.time,saved.path,saved.value];
+  });
+  assert.deepEqual(result,[true,4,false,6,'layers.first.opacity',0.6]);
+});
+
+test('unsupported marker cannot insert its value into the previous property',async t=>{
+  const page=await layerMarkers(t);
+  const frames=await page.evaluate(()=>{
+    for(const id of ['d','c'])document.querySelector(`.keyframe-marker[data-id="${id}"]`).click();
+    document.getElementById('keyframe-add').click();
+    return ReplicaApp.getProject().timeline.keyframes;
+  });
+  assert.equal(frames.length,4);
+  assert.equal(frames[2].value,1.6);
+  assert.equal(await page.isDisabled('#keyframe-add'),true);
+  await page.selectOption('#keyframe-property','options.selected.leftText');
+  assert.equal(await page.isEnabled('#keyframe-add'),true);
+  assert.equal(await page.inputValue('#keyframe-value'),'AT-OLD');
+});
+
+test('editor regression: importing the same option ID refreshes the label before adding',async t=>{
+  const page=await studio(t);
+  const saved=await page.evaluate(()=>{
+    const app=ReplicaApp,property=document.getElementById('keyframe-property');
+    app.setView('grid','at');
+    property.value='options.selected.leftText';
+    property.dispatchEvent(new Event('change'));
+    const incoming=JSON.parse(app.exportSettings());
+    incoming.preview.view='single';
+    incoming.layout.mode='focus';
+    incoming.options.find(o=>o.id==='at').leftText='NEW';
+    app.importSettings(JSON.stringify(incoming));
+    document.getElementById('keyframe-add').click();
+    return app.getProject().timeline.keyframes.at(-1);
+  });
+  assert.deepEqual([saved.path,saved.value],['options.at.leftText','NEW']);
+});
+
+test('editor regression: blank numeric input is rejected but explicit zero works',async t=>{
+  const page=await layerMarkers(t);
+  const values=await page.evaluate(()=>{
+    document.querySelector('.keyframe-marker[data-id="c"]').click();
+    const property=document.getElementById('keyframe-property');
+    property.value='options.selected.opacity';
+    property.dispatchEvent(new Event('change'));
+    return ['','   ','0'].map(raw=>{
+      document.getElementById('keyframe-value').value=raw;
+      document.getElementById('keyframe-add').click();
+      return ReplicaApp.getProject().timeline.keyframes.filter(k=>k.time===6).map(k=>k.value);
+    });
+  });
+  assert.deepEqual(values,[[],[],[0]]);
+});
+
+test('editor regression: changing opacity after import preserves the new layer fields',async t=>{
+  const page=await layerMarkers(t);
+  const layer=await page.evaluate(()=>{
+    const incoming=JSON.parse(ReplicaApp.exportSettings());
+    Object.assign(incoming.layers[0],{text:'NEW',x:777});
+    ReplicaApp.importSettings(JSON.stringify(incoming));
+    const opacity=document.getElementById('layer-opacity');
+    opacity.value='0.5';
+    opacity.dispatchEvent(new Event('change'));
+    return ReplicaApp.getProject().layers[0];
+  });
+  assert.deepEqual([layer.text,layer.x,layer.opacity],['NEW',777,0.5]);
+});
+
+test('editor regression: reused marker IDs do not carry selection across imports',async t=>{
+  const page=await layerMarkers(t);
+  const result=await page.evaluate(()=>{
+    document.querySelector('.keyframe-marker[data-id="a"]').click();
+    const incoming=JSON.parse(ReplicaApp.exportSettings());
+    incoming.timeline.keyframes[0].path='options.at.opacity';
+    ReplicaApp.importSettings(JSON.stringify(incoming));
+    const selected=document.querySelectorAll('.keyframe-marker.is-selected').length;
+    document.getElementById('keyframe-delete').click();
+    return [selected,ReplicaApp.getProject().timeline.keyframes.length];
+  });
+  assert.deepEqual(result,[0,4]);
+});
+
+test('editor regression: orphaned markers cannot be copied but valid tracks can',async t=>{
+  const page=await layerMarkers(t);
+  const counts=await page.evaluate(()=>{
+    const p=ReplicaApp.getProject();
+    p.layers=p.layers.slice(0,1);
+    ReplicaApp.setProject(p);
+    return ['b','a'].map(id=>{
+      document.querySelector(`.keyframe-marker[data-id="${id}"]`).click();
+      document.getElementById('keyframe-copy').click();
+      return ReplicaApp.getProject().timeline.keyframes.length;
+    });
+  });
+  assert.deepEqual(counts,[4,5]);
+});
+
+test('editor regression: marker follows every drag step and stops on release',async t=>{
+  const page=await layerMarkers(t);
+  const marker=page.locator('.keyframe-marker[data-id="a"]');
+  await marker.scrollIntoViewIfNeeded();
+  await marker.hover();
+  const rect=await page.locator('#keyframe-track').boundingBox();
+  const y=rect.y+rect.height/2;
+  const progress=()=>page.evaluate(()=>{
+    const track=ReplicaApp.getProject().timeline;
+    return track.keyframes.find(k=>k.id==='a').time/track.duration;
+  });
+  await page.mouse.down();
+  for(const fraction of [0.2,0.35,0.55,0.75]){
+    await page.mouse.move(rect.x+rect.width*fraction,y);
+    assert.ok(Math.abs(await progress()-fraction)<0.005);
+  }
+  await page.mouse.up();
+  await page.mouse.move(rect.x+rect.width/2,y);
+  assert.ok(Math.abs(await progress()-0.75)<0.005);
+});
+
+test('editor regression: adding a layer then changing opacity keeps its position and order',async t=>{
+  const page=await layerMarkers(t);
+  const result=await page.evaluate(()=>{
+    const app=ReplicaApp;
+    document.getElementById('layer-add').click();
+    const before=app.getProject().layers.at(-1);
+    const field=document.getElementById('layer-opacity');
+    field.value='0.5';
+    field.dispatchEvent(new Event('change'));
+    const after=app.getProject().layers.find(layer=>layer.id===before.id);
+    return [before.x,before.zIndex,after.x,after.zIndex,after.opacity];
+  });
+  assert.deepEqual(result.slice(2),[...result.slice(0,2),0.5]);
+});
+
+test('editor regression: replacing the layer list selects and displays a surviving layer',async t=>{
+  const page=await layerMarkers(t);
+  await page.evaluate(()=>ReplicaApp.updateProject({layers:[{id:'third',type:'text',text:'THIRD'}]}));
+  assert.equal(await page.locator('.layer-item.is-selected').count(),1);
+  assert.equal(await page.inputValue('#layer-text'),'THIRD');
+  await page.evaluate(()=>ReplicaApp.updateProject({layers:[{id:'third',type:'text',text:'UPDATED',x:333}]}));
+  assert.equal(await page.inputValue('#layer-text'),'UPDATED');
+  assert.equal(await page.inputValue('#layer-x'),'333');
+});
+
+test('editor regression: removing an option cleans slash and dot paths alike',async t=>{
+  const page=await studio(t);
+  const paths=await page.evaluate(()=>{
+    const app=ReplicaApp;
+    const keyframes=['/options/in/opacity','options.in.scale','/options/at/opacity']
+      .map((path,i)=>({id:'k'+i,time:i+1,path,value:0.5}));
+    app.updateProject({timeline:{keyframes}});
+    app.setOptions(app.getProject().options.filter(o=>o.id!=='in'));
+    return app.getProject().timeline.keyframes.map(k=>k.path);
+  });
+  assert.deepEqual(paths,['/options/at/opacity']);
+});
+
 test('returning to focus retargets both the suggested text and the new keyframe',async t=>{
   const page=await studio(t);
   const result=await page.evaluate(()=>{
