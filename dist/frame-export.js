@@ -2,7 +2,7 @@ import {APP_CONFIG} from './config.js';
 import {previewIssue} from './editor-data.js';
 import {createExportRenderer} from './render-export.js';
 import {MAX_BUFFERED_EXPORT_BYTES,assertRasterResourceBudget,getExportResolution} from './export-plan.js';
-import {waitForFontsReady} from './font-manager.js';
+import {declaredFontFamilies,waitForFontsReady} from './font-manager.js';
 
 const MAX_FRAMES=5000;
 const crcTable=(()=>{
@@ -39,7 +39,7 @@ export async function exportFrameZip({options,design,view,selectedId,aspect,qual
   const frameCount=Math.floor((end-start)*fps+1e-9)+1;
   if(frameCount>MAX_FRAMES)throw new Error(`单次导出最多 ${MAX_FRAMES} 帧，请缩短时间范围或降低帧率。`);
   assertRasterResourceBudget({...resolution,frameCount,label:'PNG ZIP'});
-  if(project?.typography)await waitForFontsReady(document.fonts,{families:[project.typography.number?.family,project.typography.text?.family].filter(Boolean),signal});
+  if(project?.typography)await waitForFontsReady(document.fonts,{families:[project.typography.number?.family,project.typography.text?.family].filter(Boolean),declaredFamilies:declaredFontFamilies(project.typography),signal});
   if(isCancelled()||signal?.aborted)return null;
   const frameRenderer=createExportRenderer({design,aspect,quality,framing,project,runtimeAssets}),{canvas:output,width,height}=frameRenderer;
   const rows=[],parts=[];let localOffset=0;

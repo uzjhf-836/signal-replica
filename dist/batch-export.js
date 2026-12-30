@@ -103,21 +103,24 @@ const cloneProject=value=>typeof structuredClone==='function'?structuredClone(va
 
 /**
  * Snapshot every serializable batch setting while deliberately retaining the
- * AudioBuffer that belongs to this task. AudioBuffers are runtime resources,
- * so they cannot live in project JSON and must not be looked up from mutable
- * application state when the queued task eventually starts.
+ * AudioBuffer and decoded layer images that belong to this task. Runtime
+ * resources cannot live in project JSON and must not be looked up from mutable
+ * application state when the queued task eventually starts or retries.
  */
-export function createBatchExportInput(source,{audioBuffer=null}={}){
+export function createBatchExportInput(source,{audioBuffer=null,images=null,runtimeAssets=null}={}){
   if(!source||typeof source!=='object'||Array.isArray(source))throw new Error('批量任务项目格式无效。');
   const project=cloneProject(source),settings=project.export,audioSettings=project.audio;
   if(!settings||!audioSettings||!project.preview||!project.timeline)throw new Error('批量任务缺少导出设置。');
+  const imageSource=runtimeAssets?.images??images;
+  const imageSnapshot=imageSource instanceof Map?new Map(imageSource):imageSource&&typeof imageSource==='object'?{...imageSource}:new Map();
+  const runtimeSnapshot={...(runtimeAssets&&typeof runtimeAssets==='object'?runtimeAssets:{}),images:imageSnapshot};
   return{
     project,options:project.options,design:project.design,view:project.preview.view,selectedId:project.preview.selectedId,
     aspect:settings.aspect,framing:project.preview.framing,quality:settings.quality,
     qualityPreset:settings.bitrateMode==='custom'?'custom':settings.qualityPreset,videoBitrate:settings.videoBitrate,
     duration:project.timeline.duration,start:0,end:project.timeline.duration,fps:settings.fps,
     includeAudio:settings.includeAudio,audioSource:audioSettings.source,audioBuffer:audioSettings.source==='custom'?audioBuffer:null,
-    audioSettings
+    audioSettings,runtimeAssets:runtimeSnapshot
   };
 }
 

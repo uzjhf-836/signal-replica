@@ -1055,3 +1055,106 @@ test('a draft that fails during rendering falls back to a usable editor and stay
   assert.equal(result.resumed,true);
   assert.equal(result.saved,162);
 });
+
+test('legacy mono and condensed font presets export MP4, PNG ZIP and GIF',async t=>{
+  const page=await studio(t);
+  const result=await page.evaluate(async()=>{
+    const {legacyProject}=await import('./project-migration.js');
+    const out={};
+    for(const fontStyle of ['mono','condensed']){
+      ReplicaApp.importSettings(JSON.stringify(legacyProject({version:2,keys:['AT'],presets:{AT:{mainText:'1',fontStyle}}})));
+      const family=ReplicaApp.getProject().typography.number.family;
+      const options={start:0,end:.2,fps:30,quality:'1080p',aspect:'16:9',includeAudio:false};
+      const mp4=await ReplicaApp.exportVideo(options);
+      const zip=await ReplicaApp.exportFrames({...options,format:'zip'});
+      const gif=await ReplicaApp.exportGif({...options,compression:'small',size:'240p'});
+      out[fontStyle]={family,mp4:mp4.blob.size,zip:zip.blob.size,gif:gif.blob.size};
+    }
+    return out;
+  });
+  assert.equal(result.mono.family,'Consolas');
+  assert.equal(result.condensed.family,'Impact');
+  for(const style of ['mono','condensed'])for(const format of ['mp4','zip','gif'])assert.ok(result[style][format]>0,`${style} ${format}`);
+});
+
+test('batch exports keep a private snapshot of layer images across project switches',async t=>{
+  const page=await studio(t);
+  const projectA=createDefaultProject({
+    export:{quality:'1080p',fps:30,includeAudio:false,bitrateMode:'preset',qualityPreset:'balanced'},
+    timeline:{duration:4},
+    layers:[{id:'logo',type:'image',name:'Logo',x:960,y:540,width:480,height:270,zIndex:10}]
+  });
+  const projectB=createDefaultProject({meta:{name:'B'}});
+  const loadImageProject=async duration=>page.evaluate(async({project,duration})=>{
+    ReplicaApp.importSettings(JSON.stringify(project));
+    if(duration!==project.timeline.duration)ReplicaApp.updateProject({timeline:{duration}});
+    const canvas=document.createElement('canvas');canvas.width=480;canvas.height=270;
+    const context=canvas.getContext('2d');context.fillStyle='#00ff00';context.fillRect(0,0,480,270);
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+    await ReplicaApp.setLayerImageFile('logo',new File([blob],'logo.png',{type:'image/png'}));
+    return {duration:ReplicaApp.getProject().timeline.duration,images:ReplicaApp.getLayerImages().size};
+  },{project:projectA,duration});
+  await page.evaluate(()=>{
+    window.__zipBlobs=[];
+    const original=URL.createObjectURL;
+    URL.createObjectURL=function(blob){if(blob?.type==='application/zip')window.__zipBlobs.push(blob);return original.call(URL,blob);};
+  });
+  const decodeLastExport=async count=>{
+    await page.waitForFunction(n=>window.__zipBlobs.length>=n,count,{timeout:30000});
+    return page.evaluate(async()=>{
+      const zip=window.__zipBlobs.at(-1);
+      const bytes=new Uint8Array(await zip.arrayBuffer()),view=new DataView(bytes.buffer);
+      let offset=0;const entries=[];
+      while(view.getUint32(offset,true)===0x04034b50){
+        const size=view.getUint32(offset+18,true),nameLength=view.getUint16(offset+26,true),extraLength=view.getUint16(offset+28,true);
+        const name=new TextDecoder().decode(bytes.slice(offset+30,offset+30+nameLength));
+        entries.push({name,bytes:bytes.slice(offset+30+nameLength+extraLength,offset+30+nameLength+extraLength+size)});
+        offset+=30+nameLength+extraLength+size;
+      }
+      const videoEntry=entries.filter(entry=>entry.name.endsWith('.mp4')).at(-1);
+      if(!videoEntry)return {error:'no mp4 in batch zip',entries:entries.map(entry=>entry.name)};
+      const url=URL.createObjectURL(new Blob([videoEntry.bytes],{type:'video/mp4'}));
+      const video=document.createElement('video');video.muted=true;video.src=url;
+      await new Promise((resolve,reject)=>{video.onloadeddata=resolve;video.onerror=()=>reject(new Error('video decode failed'));});
+      const probe=async time=>{
+        const seeked=new Promise(resolve=>video.addEventListener('seeked',resolve,{once:true}));
+        video.currentTime=time;await seeked;
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const canvas=document.createElement('canvas');canvas.width=960;canvas.height=540;
+        const context=canvas.getContext('2d');context.drawImage(video,0,0,960,540);
+        return Array.from(context.getImageData(480,270,1,1).data);
+      };
+      const samples=[await probe(1.5),await probe(Math.max(1.6,video.duration-.5))];
+      URL.revokeObjectURL(url);
+      return {duration:video.duration,entries:entries.map(entry=>entry.name),samples};
+    });
+  };
+  const green=sample=>sample[1]>150&&sample[0]<80&&sample[2]<80;
+
+  // Switching projects while the background H.264 export is encoding.
+  assert.equal((await loadImageProject(4)).images,1);
+  await page.evaluate(()=>document.getElementById('batch-add').click());
+  await page.evaluate(()=>document.getElementById('batch-run').click());
+  await page.waitForFunction(()=>document.getElementById('batch-list').textContent.includes('running'),null,{timeout:15000});
+  await page.evaluate(b=>ReplicaApp.importSettings(JSON.stringify(b)),projectB);
+  assert.equal(await page.evaluate(()=>ReplicaApp.getLayerImages().size),0);
+  await page.waitForFunction(()=>{const text=document.getElementById('batch-list').textContent;return text.includes('completed')||text.includes('failed')||text.includes('cancelled');},null,{timeout:180000});
+  assert.match(await page.evaluate(()=>document.getElementById('batch-list').textContent),/completed/);
+  await page.evaluate(()=>document.getElementById('batch-zip').click());
+  const during=await decodeLastExport(1);
+  assert.ok(during.samples?.every(green),JSON.stringify(during));
+
+  // Enqueue, switch projects, then start the queue afterwards.
+  await loadImageProject(2);
+  await page.evaluate(()=>document.getElementById('batch-add').click());
+  await page.evaluate(b=>ReplicaApp.importSettings(JSON.stringify(b)),projectB);
+  assert.equal(await page.evaluate(()=>ReplicaApp.getLayerImages().size),0);
+  await page.evaluate(()=>document.getElementById('batch-run').click());
+  await page.waitForFunction(()=>{
+    const items=[...document.querySelectorAll('#batch-list .batch-item')];
+    return items.length>=2&&items.at(-1).textContent.includes('completed');
+  },null,{timeout:180000});
+  await page.evaluate(()=>document.getElementById('batch-zip').click());
+  const queued=await decodeLastExport(2);
+  assert.ok(queued.samples?.every(green),JSON.stringify(queued));
+});

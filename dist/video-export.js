@@ -2,7 +2,7 @@ import {createMp4ExportPlan,MP4_VIDEO_TIMESCALE,throwIfExportCancelled,ExportCan
 import {assertProjectImageAssets,createExportRenderer} from './render-export.js';
 import {createWavAudioBufferSlice} from './wav-audio.js';
 import {renderAudioProjectSegment} from './audio-project.js';
-import {waitForFontsReady} from './font-manager.js';
+import {declaredFontFamilies,waitForFontsReady} from './font-manager.js';
 import {normalizeVideoTimescale,patchAvcLevel,trimMp4Presentation,validateSignalMp4} from './mp4-inspect.js';
 import {
   AudioBufferSource,
@@ -82,7 +82,7 @@ export async function exportMp4Video({
 
   if(project?.typography){
     onProgress(1,'正在等待项目字体加载…');
-    await waitForFontsReady(document.fonts,{families:[project.typography.number?.family,project.typography.text?.family].filter(Boolean),signal});
+    await waitForFontsReady(document.fonts,{families:[project.typography.number?.family,project.typography.text?.family].filter(Boolean),declaredFamilies:declaredFontFamilies(project.typography),signal});
   }
 
   let audioClip=null;

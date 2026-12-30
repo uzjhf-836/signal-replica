@@ -95,11 +95,22 @@ function waitForPromise(promise,{signal,timeoutMs=15000,label='字体加载'}={}
   });
 }
 
-export async function waitForFontsReady(fontSet=globalThis.document?.fonts,{families=[],signal,timeoutMs=15000}={}){
+// Bundled and OS preset families use the stylesheet/system font stack and are
+// allowed to fall back exactly like the preview. Uploaded user fonts are
+// declared in typography.fonts and must be present in the FontFaceSet.
+export const SYSTEM_PRESET_FONTS=Object.freeze(['Saira','Consolas','Impact']);
+const systemPresetFonts=new Set(SYSTEM_PRESET_FONTS);
+export function declaredFontFamilies(typography){
+  return [...new Set((Array.isArray(typography?.fonts)?typography.fonts:[]).map(font=>String(font?.family??'').trim()).filter(Boolean))];
+}
+
+export async function waitForFontsReady(fontSet=globalThis.document?.fonts,{families=[],declaredFamilies=[],signal,timeoutMs=15000}={}){
   if(!fontSet)throw new Error('当前浏览器不支持 Font Loading API。');
   throwIfAborted(signal);
+  const declared=new Set(declaredFamilies.map(value=>String(value??'').trim()).filter(Boolean));
   const unique=[...new Set(families.map(cleanFamily))];
   if(typeof fontSet.load==='function')for(const family of unique){
+    if(systemPresetFonts.has(family)&&!declared.has(family))continue;
     const result=await waitForPromise(fontSet.load(`16px "${family.replace(/"/g,'')}"`),{signal,timeoutMs,label:`字体 ${family} 加载`});
     if(Array.isArray(result)&&result.length===0)throw new Error(`字体“${family}”尚未加载，已停止导出。`);
   }
@@ -142,7 +153,7 @@ export class LocalFontManager{
 
   async ready({families,signal,timeoutMs}={}){
     const requested=families??this.loaded.map(font=>font.family);
-    await waitForFontsReady(this.fontSet,{families:requested,signal,timeoutMs});
+    await waitForFontsReady(this.fontSet,{families:requested,declaredFamilies:this.loaded.map(font=>font.family),signal,timeoutMs});
   }
 
   dispose(id){

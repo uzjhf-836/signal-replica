@@ -4,7 +4,7 @@ import {createGifEncoder} from './gif-encoder.js';
 import {gifSettings} from './gif-options.js';
 import {assertRasterResourceBudget,getExportResolution} from './export-plan.js';
 import {createExportRenderer,resolveRenderResolution} from './render-export.js';
-import {waitForFontsReady} from './font-manager.js';
+import {declaredFontFamilies,waitForFontsReady} from './font-manager.js';
 export {lzwEncode} from './gif-encoder.js';
 
 export const GIF_FPS=gifSettings().fps;
@@ -32,7 +32,7 @@ export async function exportGif({
   assertRasterResourceBudget({width,height,frameCount,label:'GIF'});
   const cancelled=()=>signal?.aborted||isCancelled();
   if(cancelled())return null;
-  if(project?.typography)await waitForFontsReady(document.fonts,{families:[project.typography.number?.family,project.typography.text?.family].filter(Boolean),signal});
+  if(project?.typography)await waitForFontsReady(document.fonts,{families:[project.typography.number?.family,project.typography.text?.family].filter(Boolean),declaredFamilies:declaredFontFamilies(project.typography),signal});
   if(cancelled())return null;
   const frameRenderer=createExportRenderer({design,aspect,resolution:{width,height},framing,project,runtimeAssets});
   try{

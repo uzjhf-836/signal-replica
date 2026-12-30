@@ -391,7 +391,7 @@ async function refreshFrameExportSupport({preserveStatus=false}={}){
   }
   button.disabled=true;writeStatus('正在检查本机 H.264 / AAC 编码兼容性…');
   try{
-    const {checkMp4ExportSupport}=await loadVideoExporter(),runtimeAssets={images:layerImages};
+    const {checkMp4ExportSupport}=await loadVideoExporter(),runtimeAssets={images:new Map(layerImages)};
     await checkMp4ExportSupport({...settings,duration:projectDuration(),audioBuffer:settings.audioSource==='custom'?customAudioAsset?.audioBuffer:null,project:state.project,runtimeAssets});
     if(revision!==frameExportSupportRevision||frameExportRunning||!$('frame-export-dialog').open)return;
     const plan=await import('./export-plan.js').then(module=>module.createMp4ExportPlan({...settings,duration:projectDuration()}));
@@ -423,7 +423,7 @@ async function runFrameExport(){
     const common={
       options:structuredClone(state.options),design:structuredClone(state.design),view:state.view,selectedId:state.selectedId,
       aspect:settings.aspect,quality:settings.quality,framing:settings.framing,start:settings.start,end:settings.end,fps:settings.fps,duration:projectDuration(),
-      project:structuredClone(state.project),runtimeAssets:{images:layerImages},signal:frameExportController.signal,isCancelled:()=>frameExportController.signal.aborted
+      project:structuredClone(state.project),runtimeAssets:{images:new Map(layerImages)},signal:frameExportController.signal,isCancelled:()=>frameExportController.signal.aborted
     };
     let result,filename,formatLabel;
     if(settings.format==='mp4'){
@@ -599,9 +599,13 @@ async function setLayerImageFile(layerId,file){
   return {name:metadata.name,width,height};
 }
 function releaseLayerImage(layerId){pendingImages.delete(layerId);return layerImages.delete(layerId);}
-const videoExportOptions=config=>({options:structuredClone(state.options),design:structuredClone(state.design),view:state.view,selectedId:state.selectedId,aspect:state.aspect,framing:state.framing,quality:'1080p',start:0,end:projectDuration(),duration:projectDuration(),fps:30,includeAudio:true,project:structuredClone(state.project),runtimeAssets:{images:layerImages},audioSource:state.project.audio.source,audioBuffer:customAudioAsset?.audioBuffer,audioSettings:state.project.audio,...config});
+const snapshotRuntimeAssets=assets=>{
+  const images=assets?.images;
+  return{...(assets??{}),images:images instanceof Map?new Map(images):images&&typeof images==='object'?{...images}:new Map(layerImages)};
+};
+const videoExportOptions=config=>({options:structuredClone(state.options),design:structuredClone(state.design),view:state.view,selectedId:state.selectedId,aspect:state.aspect,framing:state.framing,quality:'1080p',start:0,end:projectDuration(),duration:projectDuration(),fps:30,includeAudio:true,project:structuredClone(state.project),runtimeAssets:{images:layerImages},audioSource:state.project.audio.source,audioBuffer:customAudioAsset?.audioBuffer,audioSettings:state.project.audio,...config,...{runtimeAssets:snapshotRuntimeAssets(config?.runtimeAssets)}});
 window.ReplicaApp=Object.freeze({
-  getState:snapshot,previewTime,getProject:()=>structuredClone(state.project),getCustomAudioBuffer:()=>customAudioAsset?.audioBuffer??null,setProject:project=>applyProject(project),updateProject,setCustomAudioFile,setAudioSource,loadProjectFont,setLayerImageFile,releaseLayerImage,setOptions,setView,setAspect,setOptionSource,setDesign,importSettings:applyImport,exportSettings:()=>serializeProject(state.project),exportFrames:config=>exportFrameZip(videoExportOptions(config)),
+  getState:snapshot,previewTime,getProject:()=>structuredClone(state.project),getCustomAudioBuffer:()=>customAudioAsset?.audioBuffer??null,getLayerImages:()=>new Map(layerImages),setProject:project=>applyProject(project),updateProject,setCustomAudioFile,setAudioSource,loadProjectFont,setLayerImageFile,releaseLayerImage,setOptions,setView,setAspect,setOptionSource,setDesign,importSettings:applyImport,exportSettings:()=>serializeProject(state.project),exportFrames:config=>exportFrameZip(videoExportOptions(config)),
   exportGif:config=>exportGif(videoExportOptions(config)),
   checkVideoExport:config=>loadVideoExporter().then(module=>module.checkMp4ExportSupport(videoExportOptions(config))),
   exportVideo:config=>loadVideoExporter().then(module=>module.exportMp4Video(videoExportOptions(config))),seek,play,pause
